@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RootiCare 標註快捷鍵
 // @namespace    https://editoreu.rooticare.com/
-// @version      1.67.4
+// @version      1.67.5
 // @description  以數字鍵與滑鼠中鍵新增、修改或刪除 V / S / N 標籤；支援區間篩選修改、早搏判讀、W / S 心電圖縮放與 A / D 半步切換時間。
 // @author       Alex
 // @homepageURL  https://github.com/NineKey1028/userscripts/tree/main/scripts/rooticare
@@ -93,7 +93,8 @@
  *                          右側 Minimap 為所有燈號（左側深色條／「印」＝選印、★ 或金色圓點＝星號，藍框為畫面中的卡片），
  *                          左側為編號刻度；張數多時燈號維持可辨識的大小，Minimap 跟著清單捲動；點燈號跳到該張，
  *                          點空白處或拖曳可捲動，在 Minimap 上滾動滾輪即捲動清單；「返回分頁」或 Esc 回到原本的分頁，停在目前這張所在的頁。
- *                          捲動檢視只有 Esc（返回分頁）一個按鍵，沒有其他快捷鍵；選印清單開著時 Esc 只關閉選印清單
+ *                          捲動檢視只有 Esc（返回分頁）一個按鍵，沒有其他快捷鍵；選印清單開著時 Esc 只關閉選印清單；
+ *                          Shift 區間選取中按 Esc 只取消區間，不返回分頁
  *                          Minimap 上方「▲ 頂端」回到這頁第一張；「放大 ECG」隱藏評分欄，心電圖拉寬到填滿卡片，高度不變、格子維持正方形（波形跟著變高，標籤可照常修改）；
  *                          「選印範圍」每張改顯示報告下方 30 秒縮圖的範圍（同選印清單 👁）：一列填滿寬度（格子維持正方形，高度較矮），
  *                          使用網站自己的標籤列與心電圖，標籤可照常點擊或用快捷鍵修改；綠色底為印出的 8 秒，只讀取畫面附近的卡片；
@@ -7132,6 +7133,10 @@
         const view = scrollView;
         if (!view || event.code !== 'Escape' || !event.isTrusted || event.isComposing || review || event.rcReviewClosed
             || isAboveScrollView(view.ctx.root)) return;
+        // Shift 區間選取中（已選第一端點或提示顯示中）與拖曳標籤時，Esc 先交給它們取消，不關閉捲動檢視；
+        // 只剩區間結果提示時不算（與區間快捷鍵的 Esc 規則相同）。
+        if (labelDrag || rangeMode || (rangeHint.style.display !== 'none'
+            && !(rangeResultShown && !rangeHint.contains(event.target)))) return;
         if (isEditingText()) document.activeElement.blur();
         event.preventDefault();
         event.stopImmediatePropagation();
