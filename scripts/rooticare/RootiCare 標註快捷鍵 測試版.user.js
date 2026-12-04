@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RootiCare 標註快捷鍵 測試版
 // @namespace    https://editoreu.rooticare.com/
-// @version      1.67.6
+// @version      1.68.2
 // @description  【測試版：含早搏判讀】以數字鍵與滑鼠中鍵新增、修改或刪除 V / S / N 標籤；支援區間篩選修改、早搏判讀、W / S 心電圖縮放與 A / D 半步切換時間。
 // @author       Alex
 // @homepageURL  https://github.com/NineKey1028/userscripts/tree/main/scripts/rooticare
@@ -61,6 +61,12 @@
  *           可能讓 Triplet／SVE run 等子分類出錯。點紫色標記加入刪除（虛線框，未儲存），再點一下取消；
  *           按 Save 後再 Group 即修正。原始資料不變；原本為 N 的心搏網站沒有提供，不顯示。再按 V 關閉
  *   ch1～3 旁的眼睛  顯示／隱藏導程（重新載入恢復全開）
+ *   Ctrl+1／2／3（Mac 也可用 Command+Option+1／2／3）
+ *                 切換單導程心電圖顯示的主導程為實際的 ch1／ch2／ch3：所有清單的心電圖與 MP 縮圖都改變，換頁後維持；
+ *                 報告因 ch1 雜訊多而設定以 ch2 為主導程時，網站預設顯示 ch2，Ctrl+1 一樣是切到 ch1；
+ *                 左下角顯示目前的主導程，再按一次同一個鍵回到報告預設；重新整理或重開網頁後也恢復報告預設。
+ *                 只改顯示，不影響報告與標籤；切換後會另外讀取另一個導程（ch3 依網站 3 導程公式算出），
+ *                 沒有該導程資料的心電圖維持報告預設；3 導程顯示（含 MP 放大圖）與列印不受影響
  *   滑過標籤列或波形時，顯示紅色垂直對齊線
  *
  * 【清單】
@@ -282,6 +288,274 @@
     }
     new MutationObserver(scheduleLeadRefresh).observe(document.body, { childList: true, subtree: true });
     scheduleLeadRefresh();
+
+    // ── 主導程切換（Ctrl+1／2／3）── RC_MAIN_LEAD_BEGIN
+    // 只改變畫面上單導程心電圖顯示哪一個導程；不寫入報告、不改網站的請求，重新整理頁面恢復報告預設。
+    // Ctrl+1／2／3 一律指實際的 ch1／ch2／ch3。報告因 ch1 雜訊多而設定以 ch2 為主導程（record.channelSwitch）時，
+    // 網站單導程顯示的就是 ch2；再按一次同一個鍵回到報告預設的導程。
+    // 清單：網站以 ECG2=0 只取報告的主導程。這裡記下每筆回應（網址與資料），切換時再以 ECG2=1 另外取一次：
+    //       ecg 為網站顯示的主導程、ecg2 為另一個導程（與網站 3 導程圖相同，channelSwitch 時兩者分別是 ch2、ch1），
+    //       ch3 與網站 3 導程圖相同以 setThreeChannelEcg(ecg, ecg2) 算出，再把心電圖元件的 ecgData 換成選定的導程。
+    //       3 導程顯示與列印用的心電圖不動。
+    // MP 縮圖：網站已同時載入 waveformData／2／3（放大的 3 導程圖固定標為 ch1／ch2／ch3），縮圖改從那裡讀；放大圖維持原樣。
+    let mainLead = null; // null：報告預設的導程
+    let leadSwapped = false;
+    let leadMissingNotified = false;
+    const LEAD_URL_RE = /\/ECG2\/(0|false)\/(?=(?:chSelect\/[^/]+\/ecgData|channel\/\d+\/result)(?:[?#]|$))/;
+    const LEAD_ENTRY_LIMIT = 400;
+    const leadEntries = []; // 先進先出，超過上限丟掉最舊的
+    const leadSigIndex = new Map(); // 簽章 → entry
+    const leadOf = new WeakMap(); // 陣列 → entry
+    const leadSigCache = new WeakMap();
+    function getAngularInjector() {
+        try { return window.angular?.element(document.body).injector?.() || null; } catch (_) { return null; }
+    }
+    // 網站解析回應時會產生新的陣列，因此以內容簽章（長度、總和、取樣值）對應回記錄的資料。
+    function leadSignature(data) {
+        let sig = leadSigCache.get(data);
+        if (sig) return sig;
+        const n = data.length;
+        let sum = 0;
+        for (let i = 0; i < n; i++) sum += Number(data[i]) || 0;
+        const picks = [];
+        for (let k = 0; k < 16; k++) picks.push(data[Math.floor(k * (n - 1) / 15)]);
+        sig = `${n}|${sum.toFixed(3)}|${picks.join(',')}`;
+        leadSigCache.set(data, sig);
+        return sig;
+    }
+    function indexLeadArray(entry, data) {
+        leadOf.set(data, entry);
+        const sig = leadSignature(data);
+        leadSigIndex.set(sig, entry);
+        entry.sigs.push(sig);
+    }
+    function isChannelSwitched() {
+        return Boolean(getDashboardScope()?.af?.record?.channelSwitch);
+    }
+    // base：網站顯示的報告主導程；switched：報告是否以 ch2 為主導程；
+    // leads：undefined 尚未讀取、null 沒有其他導程、{ 1, 2, 3 } 實際的 ch1／ch2／ch3（ch3 需要時才算）。
+    function registerLeadData(base, url) {
+        if (!Array.isArray(base) || !base.length) return;
+        const known = leadSigIndex.get(leadSignature(base));
+        if (known) {
+            if (!known.url) known.url = url;
+            return;
+        }
+        const entry = { base, url, switched: isChannelSwitched(), leads: undefined, other: null, pending: false, sigs: [] };
+        indexLeadArray(entry, base);
+        leadEntries.push(entry);
+        while (leadEntries.length > LEAD_ENTRY_LIMIT) {
+            for (const sig of leadEntries.shift().sigs) leadSigIndex.delete(sig);
+        }
+    }
+    function lookupLead(data) {
+        let entry = leadOf.get(data);
+        if (entry) return entry;
+        entry = leadSigIndex.get(leadSignature(data));
+        if (entry) leadOf.set(data, entry);
+        return entry || null;
+    }
+    // 與網站 setThreeChannelEcg 相同；取不到網站函式時用其預設規則 "3"：(b + (b − a)) / 2。
+    function computeCh3(ecg, ecg2) {
+        const scope = getDashboardScope();
+        if (typeof scope?.setThreeChannelEcg === 'function') {
+            try {
+                const result = scope.setThreeChannelEcg(ecg, ecg2, scope.af?.trendSetting?.threeChannelRule);
+                if (Array.isArray(result) && result.length === ecg.length) return result;
+            } catch (_) { /* 改用預設規則 */ }
+        }
+        return ecg2.map((value, index) => (2 * value - ecg[index]) / 2);
+    }
+    function notifyLeadMissing() {
+        if (mainLead === null || leadMissingNotified) return;
+        leadMissingNotified = true;
+        showLeadToast(`部分心電圖沒有 ch${mainLead} 資料，維持報告預設的導程`);
+    }
+    function requestLeads(entry) {
+        if (entry.leads !== undefined || entry.pending) return;
+        const $http = getAngularInjector()?.get('$http');
+        if (!$http || !entry.url) { entry.leads = null; notifyLeadMissing(); return; }
+        entry.pending = true;
+        const url = entry.url.replace(LEAD_URL_RE, (match, value) => `/ECG2/${value === 'false' ? 'true' : '1'}/`);
+        $http.get(url, { ignoreLoadingBar: true }).then(response => {
+            const ok = data => Array.isArray(data) && data.length === entry.base.length;
+            let main = response?.data?.ecg;
+            let other = response?.data?.ecg2;
+            if (!ok(main) || !ok(other)) { entry.leads = null; return; }
+            // ecg 應與網站顯示的相同；若伺服器放在 ecg2 則對調，找不到則視為沒有其他導程。
+            const baseSig = leadSignature(entry.base);
+            if (leadSignature(main) !== baseSig) {
+                if (leadSignature(other) !== baseSig) { entry.leads = null; return; }
+                [main, other] = [other, main];
+            }
+            entry.other = other;
+            entry.leads = entry.switched ? { 1: other, 2: entry.base } : { 1: entry.base, 2: other };
+        }, () => { entry.leads = null; }).finally(() => {
+            entry.pending = false;
+            if (entry.leads) indexLeadArray(entry, entry.other);
+            else notifyLeadMissing();
+        });
+    }
+    // 回傳選定導程的陣列；lead 為 null 或其他導程尚未取得時回傳 null（顯示報告預設的導程）。
+    function leadArray(entry, lead) {
+        if (lead === null) return null;
+        if (entry.leads === undefined) { requestLeads(entry); return null; }
+        if (!entry.leads) return null;
+        if (lead === 3 && !entry.leads[3]) {
+            entry.leads[3] = computeCh3(entry.base, entry.other);
+            indexLeadArray(entry, entry.leads[3]);
+        }
+        return entry.leads[lead];
+    }
+    // 記下網站取單導程心電圖的回應（不修改請求與回應）。
+    const leadXhrOpen = XMLHttpRequest.prototype.open;
+    XMLHttpRequest.prototype.open = function(method, url, ...rest) {
+        try {
+            const text = String(url);
+            if (LEAD_URL_RE.test(text)) {
+                this.addEventListener('load', () => {
+                    if (this.status < 200 || this.status >= 300) return;
+                    if (this.responseType && this.responseType !== 'text') return;
+                    try { registerLeadData(JSON.parse(this.responseText)?.ecg, text); } catch (_) { /* 非 JSON */ }
+                });
+            }
+        } catch (_) { /* 不影響原本的請求 */ }
+        return leadXhrOpen.call(this, method, url, ...rest);
+    };
+
+    // MP 縮圖：在每個縮圖的 scope 放一個 morphology 的影子物件，只有 ecgEnlargedChart.waveformData 改讀選定的導程；
+    // 其餘屬性沿原型讀寫網站的資料。放大的 3 導程圖用自己的 scope，不受影響。
+    const MP_THUMB_DATA = 'morphology.ecgEnlargedChart.waveformData[$index]';
+    const mpMorphShadows = new WeakMap();
+    const mpChartShadows = new WeakMap();
+    const mpListProxies = new WeakMap();
+    function mpLeadList(chart) {
+        const list = chart.waveformData;
+        if (mainLead === null || mainLead === 1 || !Array.isArray(list)) return list;
+        let cache = mpListProxies.get(list);
+        if (!cache) mpListProxies.set(list, cache = {});
+        const lead = mainLead;
+        if (!cache[lead]) {
+            cache[lead] = new Proxy(list, {
+                get(target, prop) {
+                    if (typeof prop === 'string' && /^\d+$/.test(prop)) {
+                        const alt = (lead === 2 ? chart.waveformData2 : chart.waveformData3)?.[prop];
+                        if (Array.isArray(alt) && alt.length) return alt;
+                        if (Array.isArray(target[prop]) && target[prop].length) notifyLeadMissing();
+                    }
+                    return Reflect.get(target, prop, target);
+                },
+            });
+        }
+        return cache[lead];
+    }
+    function mpChartShadow(chart) {
+        if (!chart || typeof chart !== 'object') return chart;
+        let shadow = mpChartShadows.get(chart);
+        if (!shadow) {
+            shadow = Object.create(chart, { waveformData: { configurable: true, enumerable: true,
+                get: () => mpLeadList(chart), set: value => { chart.waveformData = value; } } });
+            mpChartShadows.set(chart, shadow);
+        }
+        return shadow;
+    }
+    function mpMorphShadow(morph) {
+        if (!morph || typeof morph !== 'object') return morph;
+        let shadow = mpMorphShadows.get(morph);
+        if (!shadow) {
+            shadow = Object.create(morph, { ecgEnlargedChart: { configurable: true, enumerable: true,
+                get: () => mpChartShadow(morph.ecgEnlargedChart), set: value => { morph.ecgEnlargedChart = value; } } });
+            mpMorphShadows.set(morph, shadow);
+        }
+        return shadow;
+    }
+    function installMpThumbShadow(element) {
+        let scope;
+        try { scope = window.angular.element(element).scope(); } catch (_) { return; }
+        if (!scope || Object.prototype.hasOwnProperty.call(scope, 'morphology')) return;
+        const owner = scope;
+        Object.defineProperty(owner, 'morphology', {
+            configurable: true,
+            get: () => mpMorphShadow(Object.getPrototypeOf(owner).morphology),
+            set: value => { Object.defineProperty(owner, 'morphology', { value, writable: true, configurable: true, enumerable: true }); },
+        });
+    }
+
+    // 每次 digest 都檢查畫面上的心電圖，網站換頁、重新載入資料後也維持選定的導程。
+    // 報告預設且沒有換過的心電圖時不做任何事。
+    function applyMainLead() {
+        if (mainLead === null && !leadSwapped) return;
+        let swapped = false;
+        for (const element of document.querySelectorAll('[ecg-data]')) {
+            if (mainLead !== null && element.getAttribute('ecg-data') === MP_THUMB_DATA) {
+                installMpThumbShadow(element);
+                continue;
+            }
+            let scope;
+            try { scope = window.angular.element(element).isolateScope?.(); } catch (_) { continue; }
+            if (!scope || scope.threeChannel || scope.printMode) continue;
+            const data = scope.ecgData;
+            if (!Array.isArray(data) || !data.length) continue;
+            const entry = lookupLead(data);
+            if (!entry) continue;
+            const next = leadArray(entry, mainLead) || entry.base;
+            if (next !== data) scope.ecgData = next;
+            if (next !== entry.base) swapped = true;
+        }
+        leadSwapped = swapped;
+    }
+    function installLeadWatcher() {
+        const injector = getAngularInjector();
+        if (!injector) return null;
+        const root = injector.get('$rootScope');
+        if (!root.rcMainLeadWatch) root.rcMainLeadWatch = root.$watch(() => { applyMainLead(); return 0; });
+        return root;
+    }
+
+    const leadBadge = document.createElement('div');
+    leadBadge.setAttribute('aria-live', 'polite');
+    leadBadge.style.cssText = 'display:none;position:fixed;left:10px;bottom:10px;z-index:2147482500;padding:4px 10px;'
+        + 'border-radius:12px;background:#526047;color:#fff;font:bold 13px/1.4 sans-serif;pointer-events:none;'
+        + 'box-shadow:0 1px 4px rgba(0,0,0,.3);';
+    document.body.appendChild(leadBadge);
+    const leadToast = document.createElement('div');
+    leadToast.setAttribute('role', 'status');
+    leadToast.style.cssText = 'display:none;position:fixed;left:50%;top:70px;transform:translateX(-50%);z-index:2147482500;'
+        + 'padding:8px 16px;border-radius:6px;background:rgba(40,48,36,.92);color:#fff;font:14px/1.4 sans-serif;pointer-events:none;';
+    document.body.appendChild(leadToast);
+    let leadToastTimer = null;
+    function showLeadToast(text) {
+        leadToast.textContent = text;
+        leadToast.style.display = 'block';
+        clearTimeout(leadToastTimer);
+        leadToastTimer = setTimeout(() => { leadToast.style.display = 'none'; }, 1800);
+    }
+    // 再按一次目前選定的導程即回到報告預設。
+    function setMainLead(lead) {
+        mainLead = lead === mainLead ? null : lead;
+        leadMissingNotified = false;
+        const record = getDashboardScope()?.af?.record;
+        const preset = record ? `（${record.channelSwitch ? 'ch2' : 'ch1'}）` : '';
+        leadBadge.textContent = `主導程 ch${mainLead}（再按一次同一個鍵回到報告預設${preset}）`;
+        leadBadge.style.display = mainLead === null ? 'none' : 'block';
+        showLeadToast(mainLead === null ? `主導程：報告預設${preset}` : `主導程：ch${mainLead}`);
+        const root = installLeadWatcher();
+        if (root) root.$$phase ? root.$evalAsync() : root.$apply();
+    }
+    // Ctrl+1／2／3；Mac 另可用 Command+Option+1／2／3（Command+數字是瀏覽器切換分頁，Control+數字可能被系統切換桌面佔用）。
+    // Option+數字的 e.key 會變成符號，因此以實體按鍵位置（e.code）判斷。
+    window.addEventListener('keydown', event => {
+        if (event.shiftKey || event.isComposing) return;
+        const ctrlOnly = event.ctrlKey && !event.altKey && !event.metaKey;
+        const commandOption = event.metaKey && event.altKey && !event.ctrlKey;
+        if (!ctrlOnly && !commandOption) return;
+        const lead = { Digit1: 1, Digit2: 2, Digit3: 3, Numpad1: 1, Numpad2: 2, Numpad3: 3 }[event.code];
+        if (!lead) return;
+        event.preventDefault(); // 不讓瀏覽器切換分頁
+        event.stopPropagation();
+        if (!event.repeat) setMainLead(lead);
+    }, true);
+    // RC_MAIN_LEAD_END
 
     // 使用螢幕座標對齊標籤列與主波形；獨立覆層不接收滑鼠事件，不改動網站 SVG。
     const alignmentGuide = document.createElement('div');
