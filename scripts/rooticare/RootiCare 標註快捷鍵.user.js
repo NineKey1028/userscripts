@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RootiCare 標註快捷鍵
 // @namespace    https://editoreu.rooticare.com/
-// @version      1.68.3
+// @version      1.68.4
 // @description  以數字鍵與滑鼠中鍵新增、修改或刪除 V / S / N 標籤；支援區間篩選修改、早搏判讀、W / S 心電圖縮放與 A / D 半步切換時間。
 // @author       Alex
 // @homepageURL  https://github.com/NineKey1028/userscripts/tree/main/scripts/rooticare
@@ -66,7 +66,7 @@
  *                 報告因 ch1 雜訊多而設定以 ch2 為主導程時，網站預設顯示 ch2，Ctrl+1 一樣是切到 ch1；
  *                 左下角顯示目前的主導程，再按一次同一個鍵回到報告預設；重新整理或重開網頁後也恢復報告預設。
  *                 只改顯示，不影響報告與標籤；切換後會另外讀取另一個導程（ch3 依網站 3 導程公式算出），
- *                 沒有該導程資料的心電圖維持報告預設；3 導程顯示（含 MP 放大圖）與列印不受影響
+ *                 沒有該導程資料的心電圖維持報告預設；3 導程顯示（含 MP 放大圖）與列印不受影響；單導程報告按了沒有作用
  *   滑過標籤列或波形時，顯示紅色垂直對齊線
  *
  * 【清單】
@@ -431,7 +431,7 @@
     const mpListProxies = new WeakMap();
     function mpLeadList(chart) {
         const list = chart.waveformData;
-        if (mainLead === null || mainLead === 1 || !Array.isArray(list)) return list;
+        if (mainLead === null || mainLead === 1 || !chart.threeChannel || !Array.isArray(list)) return list;
         let cache = mpListProxies.get(list);
         if (!cache) mpListProxies.set(list, cache = {});
         const lead = mainLead;
@@ -481,13 +481,26 @@
         });
     }
 
+    // 單導程報告沒有其他導程可切換：AF 頁面依報告的 ecgLeadMode（0 為單導程）；
+    // MP 頁面沒有報告資料，已載入縮圖卻沒有 ecg2（網站不會開啟 3 導程放大圖）即為單導程。
+    function isSingleLeadReport() {
+        const record = getDashboardScope()?.af?.record;
+        if (record && record.ecgLeadMode !== undefined && record.ecgLeadMode !== null) return !record.ecgLeadMode;
+        const host = document.querySelector('[ng-controller="MorphologyCtrl"]');
+        let chart;
+        try { chart = host && window.angular.element(host).scope()?.morphology?.ecgEnlargedChart; } catch (_) { return false; }
+        const loaded = Array.isArray(chart?.waveformData) && chart.waveformData.some(data => Array.isArray(data) && data.length);
+        return loaded && !chart.threeChannel;
+    }
+
     // 每次 digest 都檢查畫面上的心電圖，網站換頁、重新載入資料後也維持選定的導程。
-    // 報告預設且沒有換過的心電圖時不做任何事。
+    // 報告預設且沒有換過的心電圖時不做任何事；單導程報告一律顯示報告預設。
     function applyMainLead() {
         if (mainLead === null && !leadSwapped) return;
+        const lead = mainLead !== null && isSingleLeadReport() ? null : mainLead;
         let swapped = false;
         for (const element of document.querySelectorAll('[ecg-data]')) {
-            if (mainLead !== null && element.getAttribute('ecg-data') === MP_THUMB_DATA) {
+            if (lead !== null && element.getAttribute('ecg-data') === MP_THUMB_DATA) {
                 installMpThumbShadow(element);
                 continue;
             }
@@ -498,7 +511,7 @@
             if (!Array.isArray(data) || !data.length) continue;
             const entry = lookupLead(data);
             if (!entry) continue;
-            const next = leadArray(entry, mainLead) || entry.base;
+            const next = leadArray(entry, lead) || entry.base;
             if (next !== data) scope.ecgData = next;
             if (next !== entry.base) swapped = true;
         }
@@ -543,7 +556,7 @@
     // 左下角提示只在選定的導程與報告預設不同時顯示。
     function updateLeadBadge() {
         const preset = defaultLead();
-        const show = mainLead !== null && mainLead !== preset;
+        const show = mainLead !== null && mainLead !== preset && !isSingleLeadReport();
         const text = show ? `主導程 ch${mainLead}（再按一次同一個鍵回到報告預設 ch${preset}）` : '';
         if (leadBadge.textContent !== text) leadBadge.textContent = text;
         const display = show ? 'block' : 'none';
@@ -571,7 +584,8 @@
         if (!lead) return;
         event.preventDefault(); // 不讓瀏覽器切換分頁
         event.stopPropagation();
-        if (!event.repeat) setMainLead(lead);
+        if (event.repeat || isSingleLeadReport()) return; // 單導程報告不切換、不顯示提示
+        setMainLead(lead);
     }, true);
     // RC_MAIN_LEAD_END
 
