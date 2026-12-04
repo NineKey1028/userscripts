@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RootiCare Report 檢查器
 // @namespace    https://editoreu.rooticare.com/
-// @version      2.28.1
+// @version      2.28.2
 // @description  檢查 Longest R-R 間隔、Min. / Max. / Max. sinus HR 與 ECG 平均心率、是否為全報告 ECG 平均最慢 / 最快、Longest R-R 與 ECG 最長間隔是否一致、Max. sinus 的 S / V 標籤、VT 心率範圍低於 100 bpm，以及 Specifics Note / Summary 雙向一致性。
 // @author       Alex
 // @homepageURL  https://github.com/NineKey1028/userscripts/tree/main/scripts/rooticare
@@ -19,7 +19,7 @@
 // 使用教學：開啟 RootiCare Report 預覽，腳本會自動檢查報告並顯示異常提示。
 // 檢查項目：Longest R-R 與實際間隔、Min. / Max. / Max. sinus HR 與 ECG 平均、Min. / Max. / Max. sinus 是否為全報告平均最慢 / 最快、Longest R-R 與 ECG 最長間隔、Max. sinus 標籤、VT 心率範圍，以及 Specifics Note / Summary 雙向一致性。
 // HR 平均：取 ECG 片段內各間隔顯示 BPM 的平均，與標題數字相差超過 toleranceBpm（±10）才提示。
-// 平均最快 / 最慢：其他 ECG 片段平均比 Min. HR 慢、或比 Max. HR / Max. sinus 快超過 toleranceBpm 才提示；Max. sinus 只與無 S / V 標籤、且未與 AF 時段重疊的片段比較（AF 時段判斷同標註快捷鍵）。
+// 平均最快 / 最慢：其他 ECG 片段平均比 Min. HR 慢、或比 Max. HR / Max. sinus 快超過 toleranceBpm 才提示；Max. sinus 只與無 S / V 標籤、且非 AF 的片段比較（片段內有 AF 圖示即為 AF；沒有圖示時再以時間軸 AF 時段判斷，同標註快捷鍵）。
 // VT 提示條件：可讀取的 HR 範圍全部低於 100 bpm。
 // 點擊提示旁的箭頭：跳至對應 ECG；R-R 與 Min. / Max. / Max. sinus 平均更慢 / 更快提示的時間按鈕可複製目標時間。
 // 報告內容更新後會重新檢查；提示供人工核對使用，不會修改報告內容。
@@ -273,7 +273,7 @@
     }
 
     // AF 時段判斷沿用「RootiCare 標註快捷鍵」Max HR sinus「排除 AF 時段」的做法：
-    // AF 時段取自時間軸的 tmsAFs（已含 AF 修改，每筆代表該秒起 60 秒），再加上 AF 編輯中尚未儲存的區段，
+    // AF 時段取自時間軸的 tmsAFs（每筆代表該秒起 60 秒；不含已儲存的 AF 編輯，故優先看 AF 圖示），再加上 AF 編輯中尚未儲存的區段，
     // 合併成不重疊的區段；10 秒心電圖與任一區段重疊即視為 AF 片段。
     const HR_STRIP_SECONDS = 10;
     const AF_BLOCK_SECONDS = 60;
@@ -343,7 +343,18 @@
         return low < afRanges.length && afRanges[low][0] < start + HR_STRIP_SECONDS;
     }
 
-    // 收集報告內每個 ECG 片段的平均心率、S / V 標籤與是否落在 AF 時段，供平均最快 / 最慢比較；無可讀間隔的片段略過。
+    // 網站在 AF 時段的心電圖上畫 AF 圖示（image.af-icon，圖檔 icon_AFibMark）；標註快捷鍵按 B 只以樣式隱藏，元素仍在。
+    const AF_ICON_SELECTOR = 'image.af-icon, image[href*="icon_AFibMark"], image[*|href*="icon_AFibMark"]';
+    function hasAFIcon(ecg) {
+        try { return Boolean(ecg.querySelector(AF_ICON_SELECTOR)); } catch (_) {
+            // 部分瀏覽器不支援 *| 命名空間選擇器時，退回不含它的寫法。
+            return Boolean(ecg.querySelector('image.af-icon, image[href*="icon_AFibMark"]'));
+        }
+    }
+
+    // 收集報告內每個 ECG 片段的平均心率、S / V 標籤與是否為 AF 片段，供平均最快 / 最慢比較；無可讀間隔的片段略過。
+    // AF 片段以畫面上的 AF 圖示為準：時間推算用的 tmsAFs 不含已儲存的 AF 編輯（afRangeModified），會漏掉手動加上的 AF；
+    // 沒有圖示時才退回時間推算，保留 AF 編輯中尚未儲存區段的判斷。
     function getReportStripAverages(report) {
         const afRanges = getAFRanges(getAFScope(report));
         return [...report.querySelectorAll('.event-ecg-blk')].flatMap(ecg => {
@@ -353,7 +364,7 @@
                 .some(item => ['S', 'V'].includes(item.textContent.trim()));
             const title = ecg.closest('.print-page-content-blk')?.querySelector('.event-ecg-header-blk')?.innerText
                 ?.trim().replace(/\s+/g, ' ') || 'Report ECG';
-            const isAF = overlapsAF(getStripTime(ecg), afRanges);
+            const isAF = hasAFIcon(ecg) || overlapsAF(getStripTime(ecg), afRanges);
             return [{ ecg, title, average: averageBpm(intervals), hasSV, isAF }];
         });
     }
