@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RootiCare 標註快捷鍵 測試版
 // @namespace    https://editoreu.rooticare.com/
-// @version      1.68.4
+// @version      1.68.5
 // @description  【測試版：含早搏判讀】以數字鍵與滑鼠中鍵新增、修改或刪除 V / S / N 標籤；支援區間篩選修改、早搏判讀、W / S 心電圖縮放與 A / D 半步切換時間。
 // @author       Alex
 // @homepageURL  https://github.com/NineKey1028/userscripts/tree/main/scripts/rooticare
@@ -64,6 +64,8 @@
  *   Ctrl+1／2／3（Mac 也可用 Command+Option+1／2／3）
  *                 切換單導程心電圖顯示的主導程為實際的 ch1／ch2／ch3：所有清單的心電圖與 MP 縮圖都改變，換頁後維持；
  *                 報告因 ch1 雜訊多而設定以 ch2 為主導程時，網站預設顯示 ch2，Ctrl+1 一樣是切到 ch1；
+ *                 MP 不載入這項設定（以 ch2 為主的報告，MP 放大圖標為 ch1 的其實是 ch2），因此開啟過該報告的 AF 頁面後
+ *                 才能在 MP 切換（瀏覽器記住最近 200 份報告）；沒開過時按了只會提示先開啟 AF 頁面；
  *                 左下角顯示目前的主導程，再按一次同一個鍵回到報告預設；重新整理或重開網頁後也恢復報告預設。
  *                 只改顯示，不影響報告與標籤；切換後會另外讀取另一個導程（ch3 依網站 3 導程公式算出），
  *                 沒有該導程資料的心電圖維持報告預設；3 導程顯示（含 MP 放大圖）與列印不受影響；單導程報告按了沒有作用
@@ -284,7 +286,7 @@
     function scheduleLeadRefresh() {
         if (leadRefreshPending) return;
         leadRefreshPending = true;
-        requestAnimationFrame(() => { leadRefreshPending = false; refreshLeadVisibility(); });
+        requestAnimationFrame(() => { leadRefreshPending = false; refreshLeadVisibility(); rememberLeadReport(); });
     }
     new MutationObserver(scheduleLeadRefresh).observe(document.body, { childList: true, subtree: true });
     scheduleLeadRefresh();
@@ -297,7 +299,10 @@
     //       ecg 為網站顯示的主導程、ecg2 為另一個導程（與網站 3 導程圖相同，channelSwitch 時兩者分別是 ch2、ch1），
     //       ch3 與網站 3 導程圖相同以 setThreeChannelEcg(ecg, ecg2) 算出，再把心電圖元件的 ecgData 換成選定的導程。
     //       3 導程顯示與列印用的心電圖不動。
-    // MP 縮圖：網站已同時載入 waveformData／2／3（放大的 3 導程圖固定標為 ch1／ch2／ch3），縮圖改從那裡讀；放大圖維持原樣。
+    // MP 縮圖：網站已同時載入 waveformData／2／3，縮圖改從那裡讀；放大的 3 導程圖維持原樣。
+    //       waveformData 與清單相同是報告的主導程（以 ch2 為主的報告即為 ch2，但 MP 放大圖仍標為 ch1），
+    //       MP 本身不載入報告設定，因此在 AF 頁面記下每份報告（measureId）的設定，MP 依此對應實際的 ch1／ch2；
+    //       沒有記錄的報告不切換，提示先開啟該報告的 AF 頁面。
     let mainLead = null; // null：報告預設的導程
     let leadSwapped = false;
     let leadMissingNotified = false;
@@ -309,6 +314,43 @@
     const leadSigCache = new WeakMap();
     function getAngularInjector() {
         try { return window.angular?.element(document.body).injector?.() || null; } catch (_) { return null; }
+    }
+    // 報告的導程設定：{ measureId: { switched: 以 ch2 為主導程, single: 單導程 } }，保留最近 200 份。
+    const LEAD_REPORT_STORE = 'rcMainLeadReports';
+    const LEAD_REPORT_LIMIT = 200;
+    let leadReports = null;
+    let mpMeasureId = null; // MP 頁面目前報告的 measureId（取自 MP 的請求網址）
+    function readLeadReports(fresh) {
+        if (!leadReports || fresh) {
+            try { leadReports = JSON.parse(localStorage.getItem(LEAD_REPORT_STORE)) || {}; } catch (_) { leadReports = {}; }
+        }
+        return leadReports;
+    }
+    function rememberLeadReport() {
+        const af = getDashboardScope()?.af;
+        const id = af?._measureId;
+        const record = af?.record;
+        if (!id || !record || record.ecgLeadMode === undefined || record.ecgLeadMode === null) return;
+        const info = { switched: Boolean(record.channelSwitch), single: !record.ecgLeadMode };
+        const reports = readLeadReports();
+        const old = reports[id];
+        if (old && old.switched === info.switched && old.single === info.single) return;
+        delete reports[id]; // 移到最後（最新）
+        reports[id] = info;
+        const ids = Object.keys(reports);
+        for (const extra of ids.slice(0, Math.max(0, ids.length - LEAD_REPORT_LIMIT))) delete reports[extra];
+        try { localStorage.setItem(LEAD_REPORT_STORE, JSON.stringify(reports)); } catch (_) { /* 儲存空間不足時只保留在記憶體 */ }
+    }
+    let leadReportsReadAt = 0;
+    function mpReportInfo() {
+        if (!mpMeasureId) return null;
+        let info = readLeadReports()[mpMeasureId];
+        // 其他分頁可能剛記下；每秒最多重讀一次 localStorage。
+        if (!info && Date.now() - leadReportsReadAt > 1000) {
+            leadReportsReadAt = Date.now();
+            info = readLeadReports(true)[mpMeasureId];
+        }
+        return info || null;
     }
     // 網站解析回應時會產生新的陣列，因此以內容簽章（長度、總和、取樣值）對應回記錄的資料。
     function leadSignature(data) {
@@ -412,6 +454,8 @@
     XMLHttpRequest.prototype.open = function(method, url, ...rest) {
         try {
             const text = String(url);
+            const mp = /\/_id\/([^/?#]+)\/morphologyV2\//.exec(text);
+            if (mp) mpMeasureId = decodeURIComponent(mp[1]);
             if (LEAD_URL_RE.test(text)) {
                 this.addEventListener('load', () => {
                     if (this.status < 200 || this.status >= 300) return;
@@ -429,17 +473,24 @@
     const mpMorphShadows = new WeakMap();
     const mpChartShadows = new WeakMap();
     const mpListProxies = new WeakMap();
+    // 實際導程對應 MP 的資料欄：waveformData 為報告主導程、waveformData2 為另一個、waveformData3 為 ch3。
+    function mpLeadSlot(lead, info) {
+        if (lead === 3) return 3;
+        return (lead === 2) === info.switched ? 1 : 2;
+    }
     function mpLeadList(chart) {
         const list = chart.waveformData;
-        if (mainLead === null || mainLead === 1 || !chart.threeChannel || !Array.isArray(list)) return list;
+        const info = mpReportInfo();
+        if (mainLead === null || !info || !chart.threeChannel || !Array.isArray(list)) return list;
+        const slot = mpLeadSlot(mainLead, info);
+        if (slot === 1) return list;
         let cache = mpListProxies.get(list);
         if (!cache) mpListProxies.set(list, cache = {});
-        const lead = mainLead;
-        if (!cache[lead]) {
-            cache[lead] = new Proxy(list, {
+        if (!cache[slot]) {
+            cache[slot] = new Proxy(list, {
                 get(target, prop) {
                     if (typeof prop === 'string' && /^\d+$/.test(prop)) {
-                        const alt = (lead === 2 ? chart.waveformData2 : chart.waveformData3)?.[prop];
+                        const alt = (slot === 2 ? chart.waveformData2 : chart.waveformData3)?.[prop];
                         if (Array.isArray(alt) && alt.length) return alt;
                         if (Array.isArray(target[prop]) && target[prop].length) notifyLeadMissing();
                     }
@@ -447,7 +498,7 @@
                 },
             });
         }
-        return cache[lead];
+        return cache[slot];
     }
     function mpChartShadow(chart) {
         if (!chart || typeof chart !== 'object') return chart;
@@ -486,6 +537,7 @@
     function isSingleLeadReport() {
         const record = getDashboardScope()?.af?.record;
         if (record && record.ecgLeadMode !== undefined && record.ecgLeadMode !== null) return !record.ecgLeadMode;
+        if (mpReportInfo()?.single) return true;
         const host = document.querySelector('[ng-controller="MorphologyCtrl"]');
         let chart;
         try { chart = host && window.angular.element(host).scope()?.morphology?.ecgEnlargedChart; } catch (_) { return false; }
@@ -549,8 +601,9 @@
         clearTimeout(leadToastTimer);
         leadToastTimer = setTimeout(() => { leadToast.style.display = 'none'; }, 1800);
     }
-    // 報告預設的導程：AF 頁面依報告的 channelSwitch；MP 等沒有報告資料的頁面，網站預設顯示 ch1。
+    // 報告預設的導程：AF 頁面依報告的 channelSwitch；MP 頁面依 AF 頁面記下的設定。
     function defaultLead() {
+        if (isDisabledPage()) return mpReportInfo()?.switched ? 2 : 1;
         return getDashboardScope()?.af?.record?.channelSwitch ? 2 : 1;
     }
     // 左下角提示只在選定的導程與報告預設不同時顯示。
@@ -585,6 +638,11 @@
         event.preventDefault(); // 不讓瀏覽器切換分頁
         event.stopPropagation();
         if (event.repeat || isSingleLeadReport()) return; // 單導程報告不切換、不顯示提示
+        // MP 不知道報告是否以 ch2 為主導程時不切換，避免把 ch2 當成 ch1 顯示。
+        if (isDisabledPage() && !mpReportInfo()) {
+            showLeadToast('無法確認此報告的主導程設定：請先開啟此報告的 AF 頁面，再回到 MP');
+            return;
+        }
         setMainLead(lead);
     }, true);
     // RC_MAIN_LEAD_END
