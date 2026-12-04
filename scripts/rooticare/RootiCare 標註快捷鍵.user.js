@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RootiCare 標註快捷鍵
 // @namespace    https://editoreu.rooticare.com/
-// @version      1.68.2
+// @version      1.68.3
 // @description  以數字鍵與滑鼠中鍵新增、修改或刪除 V / S / N 標籤；支援區間篩選修改、早搏判讀、W / S 心電圖縮放與 A / D 半步切換時間。
 // @author       Alex
 // @homepageURL  https://github.com/NineKey1028/userscripts/tree/main/scripts/rooticare
@@ -508,7 +508,13 @@
         const injector = getAngularInjector();
         if (!injector) return null;
         const root = injector.get('$rootScope');
-        if (!root.rcMainLeadWatch) root.rcMainLeadWatch = root.$watch(() => { applyMainLead(); return 0; });
+        if (!root.rcMainLeadWatch) {
+            root.rcMainLeadWatch = root.$watch(() => {
+                applyMainLead();
+                if (mainLead !== null) updateLeadBadge(); // 站內換到另一份報告時，預設導程可能不同
+                return 0;
+            });
+        }
         return root;
     }
 
@@ -530,15 +536,27 @@
         clearTimeout(leadToastTimer);
         leadToastTimer = setTimeout(() => { leadToast.style.display = 'none'; }, 1800);
     }
+    // 報告預設的導程：AF 頁面依報告的 channelSwitch；MP 等沒有報告資料的頁面，網站預設顯示 ch1。
+    function defaultLead() {
+        return getDashboardScope()?.af?.record?.channelSwitch ? 2 : 1;
+    }
+    // 左下角提示只在選定的導程與報告預設不同時顯示。
+    function updateLeadBadge() {
+        const preset = defaultLead();
+        const show = mainLead !== null && mainLead !== preset;
+        const text = show ? `主導程 ch${mainLead}（再按一次同一個鍵回到報告預設 ch${preset}）` : '';
+        if (leadBadge.textContent !== text) leadBadge.textContent = text;
+        const display = show ? 'block' : 'none';
+        if (leadBadge.style.display !== display) leadBadge.style.display = display;
+    }
     // 再按一次目前選定的導程即回到報告預設。
     function setMainLead(lead) {
         mainLead = lead === mainLead ? null : lead;
         leadMissingNotified = false;
-        const record = getDashboardScope()?.af?.record;
-        const preset = record ? `（${record.channelSwitch ? 'ch2' : 'ch1'}）` : '';
-        leadBadge.textContent = `主導程 ch${mainLead}（再按一次同一個鍵回到報告預設${preset}）`;
-        leadBadge.style.display = mainLead === null ? 'none' : 'block';
-        showLeadToast(mainLead === null ? `主導程：報告預設${preset}` : `主導程：ch${mainLead}`);
+        const preset = defaultLead();
+        updateLeadBadge();
+        showLeadToast(mainLead === null || mainLead === preset
+            ? `主導程：ch${preset}（報告預設）` : `主導程：ch${mainLead}`);
         const root = installLeadWatcher();
         if (root) root.$$phase ? root.$evalAsync() : root.$apply();
     }
