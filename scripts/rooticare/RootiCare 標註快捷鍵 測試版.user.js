@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RootiCare 標註快捷鍵 測試版
 // @namespace    https://editoreu.rooticare.com/
-// @version      1.68.5
+// @version      1.68.9
 // @description  【測試版：含早搏判讀】以數字鍵與滑鼠中鍵新增、修改或刪除 V / S / N 標籤；支援區間篩選修改、早搏判讀、W / S 心電圖縮放與 A / D 半步切換時間。
 // @author       Alex
 // @homepageURL  https://github.com/NineKey1028/userscripts/tree/main/scripts/rooticare
@@ -123,6 +123,10 @@
  *                          按住時轉動滾輪也可捲動，捲到游標下的卡片同樣消除；按下後不會反白文字；
  *                          從已消除的卡片開始拖曳則為恢復；改成 PSVT／VT 的卡片不受影響；只點一下仍是網站原本的切換
  *                          只消除游標經過心電圖的卡片：拖曳中把游標移到心電圖左右兩側（例如右側空白處）再往下，經過的卡片會略過，移回心電圖上再繼續消除
+ *   Event Tags（Manual）、Specifics 清單  同樣有「☰ 捲動檢視」（不評分、每頁 100 張），也有「僅選印」篩選；
+ *                          Specifics 的「選印範圍」為以印出範圍為中心的 1 分鐘，分三行、每行 20 秒（格子維持正方形，每行上方為起訖時間），
+ *                          淡綠色為報告印出的 24 秒（事件前 11 秒至後 13 秒），
+ *                          最後一行下方為該張的 Note（與原本分頁同一個欄位，編輯模式下可直接修改、可選事件列表）；Event Tags 沒有「放大 ECG」與「選印範圍」
  *   事件清單頁碼拉條       選印位置（綠色、橘色強制選印）下方的圓點可點擊跳頁，右側顯示選印張數
  *   V / S 事件清單          「⚡ 快速選印」依規則補足選印（時段分散、相隔 1 分鐘以上）；
  *                          按「選印 N 張」開啟選印清單：上方為心電圖視窗（可改標籤並 Save），
@@ -5825,9 +5829,12 @@
             // Tachycardia、Bradycardia、Pause（含 2–3、3–4、4–5、≥5 秒）：同樣不評分；可按住左鍵在心電圖上拖曳快速消除（見 SWIPE_TYPES）。
             ['tachy', 'Tachycardia'], ['brady', 'Bradycardia'], ['pause', 'Pause'], ['pause23', 'Pause 2–3 s'],
             ['pause34', 'Pause 3–4 s'], ['pause45', 'Pause 4–5 s'], ['pause5', 'Pause ≥5 s'],
+            // Event Tags（Manual）、Specifics：同樣不評分，也有「僅選印」篩選。
+            // Event Tags 的卡片以 ECG（非 ecgData）畫心電圖、時間為 dataTime／tagTime，沒有「放大 ECG」與「選印範圍」（modes: false）。
+            ['tags', 'Event Tags'], ['specifics', 'Specifics'],
         ].map(([type, name]) => [type, { name, score: false, perPage: SCROLL_EVENT_PER_PAGE,
             // VEB／SVEB 清單另有「僅選印」篩選（Tachy／Brady／Pause 沒有）。
-            printFilter: !/^(tachy|brady|pause)/.test(type) }])),
+            printFilter: !/^(tachy|brady|pause)/.test(type), modes: type !== 'tags' }])),
     };
     const SCROLL_DIALOG_IDS = ['af-hr-dialog', 'af-rr-dialog', 'af-event-dialog'];
     const SCROLL_ALL_PER_PAGE = 100000; // 捲動檢視時的每頁張數（全部放在同一頁）
@@ -6202,6 +6209,8 @@
         .rc-scroll-wide-inner { position:relative; }
         .rc-scroll-ctx-print { position:absolute; background:rgba(173,209,73,.08); pointer-events:none; z-index:3; }
         .rc-scroll-ctx-cover { position:absolute; left:0; right:0; z-index:4; }
+        .rc-scroll-ctx-time { height:18px; padding:0 2px; color:#333; font-size:12px; line-height:18px; }
+        .rc-scroll-ctx-note { margin-top:2px; }
         /* 選印的卡片標題列上的「換一個」（與快速選印相同的規則換成另一張） */
         .rc-scroll-swap { height:18px; margin:0 6px; padding:0 9px; border:1px solid #8fb43a; border-radius:9px; background:#f4f9e8; color:#4f6b1a;
             font-family:inherit; font-size:11px; font-weight:600; line-height:16px; vertical-align:middle; cursor:pointer; }
@@ -6389,7 +6398,10 @@
         printOnly.hidden = !ctx.config.printFilter;
         printOnly.title = '只顯示選印的心電圖（綠色選印、橘色強制選印、藍色選印），再按一次顯示全部';
         printOnly.addEventListener('click', () => toggleScrollPrintFilter(view));
-        setScrollMode(view, lastScrollMode);
+        const modes = ctx.config.modes !== false;
+        panel.querySelector('.rc-scroll-zoom').hidden = !modes;
+        panel.querySelector('.rc-scroll-range').hidden = !modes;
+        setScrollMode(view, modes ? lastScrollMode : '');
         panel.querySelector('.rc-scroll-exit').addEventListener('click', () => closeScrollView());
         installScrollMapDrag(view);
         ctx.root.appendChild(panel);
@@ -6585,7 +6597,7 @@
         if (view.itemJump) {
             if (performance.now() - view.itemJump.at > 4000) view.itemJump = null;
             else {
-                const index = cards.findIndex(card => toEventTime(scrollCardData(card)?.startTime) === view.itemJump.time);
+                const index = cards.findIndex(card => toEventTime(scrollCardData(card)) === view.itemJump.time);
                 if (index >= 0) { view.itemJump = null; setScrollActive(view, index, true); }
             }
         }
@@ -6596,12 +6608,12 @@
             else if (age > 300) {
                 const index = cards.findIndex(card => {
                     const data = scrollCardData(card);
-                    return getScrollPrintKinds(view, data, toEventTime(data?.startTime)).length > 0;
+                    return getScrollPrintKinds(view, data, toEventTime(data)).length > 0;
                 });
                 if (index >= 0) { view.printJump = null; setScrollActive(view, index, true); }
             }
         }
-        view.items = cards.map(card => toEventTime(scrollCardData(card)?.startTime));
+        view.items = cards.map(card => toEventTime(scrollCardData(card)));
         // 不評分的清單不讀取心電圖（卡片上的心電圖由網站自己讀取）。
         const missing = view.scored ? view.items.filter(time => time !== null && !view.entries.has(time)) : [];
         for (const time of missing) view.entries.set(time, { time, data: null, status: 'idle', result: null });
@@ -6636,7 +6648,7 @@
         zoom: { selector: '.rc-scroll-zoom', off: '放大 ECG', on: '還原大小',
             offTitle: '隱藏評分欄，心電圖拉寬到填滿卡片，高度不變、格子維持正方形（波形跟著變高）', onTitle: '還原心電圖並顯示評分欄' },
         context: { selector: '.rc-scroll-range', off: '選印範圍', on: '還原心電圖',
-            offTitle: '每張改顯示報告下方 30 秒縮圖的範圍（原比例，綠色為印出的 8 秒）', onTitle: '回到原本的心電圖並顯示評分欄' },
+            offTitle: '每張改顯示報告下方 30 秒縮圖的範圍（原比例，綠色為印出的 8 秒）；Specifics 為 1 分鐘分三行（綠色為印出的 24 秒），最後一行下方為 Note', onTitle: '回到原本的心電圖並顯示評分欄' },
     };
     function setScrollMode(view, mode) {
         view.mode = mode || '';
@@ -6788,14 +6800,56 @@
         if (/^pause/.test(type)) return time - 4;
         return time - 3;
     }
-    // 30 秒畫成一列、填滿卡片寬度：寬高比與網站的 10 秒卡片相同（格子維持正方形），因此高度較矮。
+    // Specifics：網站列印為事件前 11 秒至後 13 秒（分三行各 8 秒，共 24 秒）。捲動檢視的「選印範圍」顯示以印出範圍為中心的 1 分鐘，
+    // 分三行、每行 20 秒（填滿寬度、格子維持正方形），淡綠色為印出的 24 秒；每行上方標出該行的起訖時間，
+    // 最後一行下方為網站同一份 Note（編輯模式下可直接修改，見 SCROLL_SPECIFIC_NOTE_TEMPLATE）。
+    const SPECIFIC_PRINT_RANGE = [-11, 13];
+    const SPECIFIC_CONTEXT_SECONDS = 60;
+    const SPECIFIC_CONTEXT_ROWS = 3;
+    const SCROLL_CONTEXT_NOTE_HEIGHT = 36; // 網站 Note 欄（.specific-tips）的高度
+    const SCROLL_CONTEXT_TIME_HEIGHT = 18; // 每行上方起訖時間的高度
+    // 選印範圍的形狀（每張卡片相同）：seconds 為總秒數、rows 為行數；
+    // note：最後一行下方顯示 Note；times：每行上方標起訖時間；highlight：以淡綠色標出印出的範圍。
+    function scrollContextShape(view) {
+        return view.ctx.type === 'specifics'
+            ? { seconds: SPECIFIC_CONTEXT_SECONDS, rows: SPECIFIC_CONTEXT_ROWS, note: true, times: true, highlight: true }
+            : { seconds: PRINT_CONTEXT_SECONDS, rows: 1, note: false, times: false, highlight: true };
+    }
+    // 這張的選印範圍：start 為讀取的起點、print 為印出的 [起, 迄]（時間）。
+    function scrollContextRange(view, time) {
+        if (view.ctx.type === 'specifics') {
+            const print = [time + SPECIFIC_PRINT_RANGE[0], time + SPECIFIC_PRINT_RANGE[1]];
+            const pad = (SPECIFIC_CONTEXT_SECONDS - (print[1] - print[0])) / 2;
+            return { start: print[0] - pad, print };
+        }
+        const printStart = scrollPrintStart(view, time);
+        return { start: printStart - PRINT_CONTEXT_BEFORE, print: [printStart, printStart + PRINT_SHOWN_SECONDS] };
+    }
+    // 每行填滿卡片寬度（30 秒一行；Specifics 為 20 秒一行）：格子維持正方形，高度依每秒的寬度與網站的 10 秒卡片等比例。
     function scrollContextSize(view, width) {
+        const shape = scrollContextShape(view);
         const layout = view.ctx.af.eventDialogLayout || {};
-        const pxPerSec = width / PRINT_CONTEXT_SECONDS;
+        const rowSeconds = shape.seconds / shape.rows;
+        const pxPerSec = width / rowSeconds;
         const sitePxPerSec = (Number(layout.width) || 800) / 10;
         const height = Math.round((Number(layout.height) || 106) * pxPerSec / sitePxPerSec);
         const label = Number(view.ctx.af.ecgAnno?.height) || 20;
-        return { pxPerSec, height, total: label + height + 6 };
+        const rowHeight = label + height + 6 + (shape.times ? SCROLL_CONTEXT_TIME_HEIGHT : 0);
+        return { pxPerSec, height, rowSeconds, shape, total: shape.rows * rowHeight + (shape.note ? SCROLL_CONTEXT_NOTE_HEIGHT : 0) };
+    }
+    // 與網站 Specifics 卡片的 Note 欄相同的元件（.specific-tips）：一般時顯示文字，編輯模式下為輸入框（下拉選項為網站的 specific-options），
+    // 直接綁定 af.specificEvents.modifiedData.tips，修改與原本分頁相同、由網站一併儲存。以卡片的 scope 建立，currentData 即該張。
+    const SCROLL_SPECIFIC_NOTE_TEMPLATE = '<div class="specific-tips rc-scroll-ctx-note" ng-class="{\'beko-ecg-border\':isBeko()}">'
+        + '<span>{{setTextWording(\'Note\')}}:&#160;</span>'
+        + '<span ng-show="!af.editingSwitch">{{af.specificEvents.modifiedData.tips[currentData.startTime]}}</span>'
+        + '<input list="specific-options" maxlength="70" ng-model="af.specificEvents.modifiedData.tips[currentData.startTime]"'
+        + ' ng-show="af.editingSwitch" ng-focus="inputFocusEvent(true)" ng-blur="inputFocusEvent(false)" class="input-tips"></div>';
+    function formatContextRowTime(view, time) {
+        try {
+            const text = view.ctx.host.tmsFormat?.(time, 'DD/MM, HH:mm:ss');
+            if (text) return text;
+        } catch (_) {}
+        return new Date(time * 1000).toLocaleTimeString();
     }
     // 卡片內的標籤列與心電圖沿用網站自己的元件（ecg-r-marker、ecg-wave），改餵 30 秒的資料：
     // 標籤可照常點擊修改（需編輯模式），數字鍵、中鍵等快捷鍵也作用在這一列（.ecg-individual-blk）。
@@ -6847,7 +6901,7 @@
         let queued = false;
         cards.forEach(card => {
             const wave = card.querySelector(':scope > .ecg-wave');
-            const time = toEventTime(scrollCardData(card)?.startTime);
+            const time = toEventTime(scrollCardData(card));
             if (!wave || time === null) return;
             let box = wave.querySelector(':scope > .rc-scroll-ctx');
             if (!box) {
@@ -6867,6 +6921,7 @@
             }
             if (entry.status === 'error') { clearScrollContextBox(box); box.dataset.state = '讀取失敗'; return; }
             if (entry.status !== 'ready') return;
+            // Note 由網站綁定自行更新，不列入：輸入時若重畫會失去焦點。
             const key = `${time}|${width}|${entry.version}`;
             if (box.dataset.key === key) return;
             renderScrollContext(view, card, box, entry.data, time, width, size);
@@ -6884,9 +6939,10 @@
                 const entry = view.contextData.get(time);
                 if (scrollView !== view || view.mode !== 'context' || entry?.status !== 'idle') return;
                 entry.status = 'loading';
-                const start = scrollPrintStart(view, time) - PRINT_CONTEXT_BEFORE;
+                const { start } = scrollContextRange(view, time);
+                const { seconds } = scrollContextShape(view);
                 try {
-                    entry.data = await fetchEventECG(view.ctx.af, time, time - start, start + PRINT_CONTEXT_SECONDS - time);
+                    entry.data = await fetchEventECG(view.ctx.af, time, time - start, start + seconds - time);
                     entry.data.rcStart = start;
                     entry.version = ++scrollContextSeq;
                     entry.status = 'ready';
@@ -6911,40 +6967,74 @@
         if (!cardScope || !$compile) { box.dataset.state = '無法顯示'; return; }
         const sampleRate = Number(data.sampleRate) || Number(view.ctx.af.ecgChart?.sampleRate) || 250;
         const ecg = data.ecg.map(Number);
-        const seconds = ecg.length / sampleRate;
-        const start = Number.isFinite(data.rcStart) ? data.rcStart : eventTime - PRINT_CONTEXT_BEFORE - 3;
+        const range = scrollContextRange(view, eventTime);
+        const start = Number.isFinite(data.rcStart) ? data.rcStart : range.start;
         // 紀錄開頭附近的事件：紀錄開始前沒有資料，伺服器從紀錄開始處回傳（較短），心電圖實際從 dataStart 開始。
-        // 比例固定為 30 秒填滿寬度，較短的資料只畫出對應的寬度，印出範圍依實際起點定位。
+        // 比例固定為一行（30 秒；Specifics 20 秒）填滿寬度，較短的資料只畫出對應的寬度，印出範圍依實際起點定位。
         const recordStart = Number(view.ctx.af.record?.dataRange?.[0]);
         const dataStart = Number.isFinite(recordStart) && recordStart > start ? recordStart : start;
-        const pxPerSec = width / PRINT_CONTEXT_SECONDS;
-        const stripWidth = Math.min(width, Math.round(seconds * pxPerSec));
+        const dataEnd = dataStart + ecg.length / sampleRate;
+        const { pxPerSec, rowSeconds, shape } = size;
+        const fromIndex = Number(data.fromIndex) || 0;
+        const endDelta = Number.isFinite(Number(data.endIndex)) ? Number(data.endIndex) - (fromIndex + ecg.length) : 0;
+        const anno = Object.entries(data.anno || {}).map(([index, type]) => ({ type, index: Number(index) }));
         const scope = cardScope.$new();
-        scope.rcCtx = {
-            ecg,
-            anno: Object.entries(data.anno || {}).map(([index, type]) => ({ type, index: Number(index) })),
-            posInfo: { idxRange: [data.fromIndex, data.endIndex], sampleRate, morphologyType: data.morphologyType || {} },
-            sampleRate, sec: seconds, start: dataStart, width: stripWidth, height: size.height,
-        };
-        const element = $compile(SCROLL_CONTEXT_TEMPLATE)(scope)[0];
         box.rcScope = scope;
-        box.appendChild(element);
+        const elements = [];
+        // 每行各自一份網站元件（標籤列、心電圖），資料取該行的片段；標籤索引為整段的絕對索引，以 idxRange 對齊該行起點。
+        for (let row = 0; row < shape.rows; row++) {
+            const rowFrom = Math.max(start + row * rowSeconds, dataStart);
+            const rowTo = Math.min(start + (row + 1) * rowSeconds, dataEnd);
+            if (rowTo - rowFrom <= 0.5) continue;
+            const first = Math.max(0, Math.round((rowFrom - dataStart) * sampleRate));
+            const last = Math.min(ecg.length, Math.round((rowTo - dataStart) * sampleRate));
+            const slice = ecg.slice(first, last);
+            const idxFrom = fromIndex + first;
+            const idxTo = idxFrom + slice.length;
+            const seconds = slice.length / sampleRate;
+            const stripWidth = Math.min(width, Math.round(seconds * pxPerSec));
+            const rowScope = scope.$new();
+            rowScope.rcCtx = {
+                ecg: slice,
+                anno: anno.filter(item => item.index >= idxFrom && item.index < idxTo),
+                posInfo: { idxRange: [idxFrom, idxTo + (row === shape.rows - 1 || last === ecg.length ? endDelta : 0)],
+                    sampleRate, morphologyType: data.morphologyType || {} },
+                sampleRate, sec: seconds, start: rowFrom, width: stripWidth, height: size.height,
+            };
+            // 與報告相同：每行上方標出該行的起訖時間（例如 03/12, 01:21:39 - 03/12, 01:21:47）。
+            if (shape.times) {
+                const label = document.createElement('div');
+                label.className = 'rc-scroll-ctx-time';
+                label.textContent = `${formatContextRowTime(view, rowFrom)} - ${formatContextRowTime(view, rowFrom + Math.round(seconds))}`;
+                box.appendChild(label);
+            }
+            const element = $compile(SCROLL_CONTEXT_TEMPLATE)(rowScope)[0];
+            box.appendChild(element);
+            // 印出範圍（淡綠色）：疊在網站的心電圖上，不攔截滑鼠；遮罩（rc-scroll-ctx-cover）與心電圖同高。
+            // 不標事件時間：清單的事件時間只到整秒，事件的心搏實際落在其後約 1 秒內，標出來反而容易誤會。
+            const printFrom = Math.max(range.print[0], rowFrom);
+            const printTo = Math.min(range.print[1], rowFrom + seconds);
+            let overlay = null;
+            if (shape.highlight && printTo > printFrom) {
+                overlay = document.createElement('div');
+                overlay.className = 'rc-scroll-ctx-print';
+                overlay.style.left = `${(printFrom - rowFrom) * pxPerSec}px`;
+                overlay.style.width = `${Math.min(stripWidth, (printTo - rowFrom) * pxPerSec) - (printFrom - rowFrom) * pxPerSec}px`;
+                element.appendChild(overlay);
+            }
+            elements.push({ element, overlay });
+        }
+        // 最後一行下方：網站同一份 Note 欄（以卡片的 scope 建立，編輯模式下可修改，與原本分頁相同）。
+        if (shape.note) box.appendChild($compile(SCROLL_SPECIFIC_NOTE_TEMPLATE)(scope)[0]);
         scope.$digest();
-        // 印出的 8 秒（淡綠色）：疊在網站的心電圖上，不攔截滑鼠；遮罩（rc-scroll-ctx-cover）與心電圖同高。
-        // 不標事件時間：清單的事件時間只到整秒，事件的心搏實際落在其後約 1 秒內，標出來反而容易誤會。
-        const overlay = document.createElement('div');
-        overlay.className = 'rc-scroll-ctx-print';
-        const printLeft = (start + PRINT_CONTEXT_BEFORE - dataStart) * pxPerSec;
-        overlay.style.left = `${Math.max(0, printLeft)}px`;
-        overlay.style.width = `${Math.max(0, Math.min(stripWidth, printLeft + PRINT_SHOWN_SECONDS * pxPerSec) - Math.max(0, printLeft))}px`;
-        element.appendChild(overlay);
         requestAnimationFrame(() => {
-            const wave = element.querySelector('.ecgWave');
-            if (!wave) return;
-            overlay.style.top = `${wave.offsetTop}px`;
-            overlay.style.height = `${wave.offsetHeight}px`;
-            const cover = element.querySelector('.rc-scroll-ctx-cover');
-            if (cover) { cover.style.top = `${wave.offsetTop}px`; cover.style.height = `${wave.offsetHeight}px`; }
+            for (const { element, overlay } of elements) {
+                const wave = element.querySelector('.ecgWave');
+                if (!wave) continue;
+                if (overlay) { overlay.style.top = `${wave.offsetTop}px`; overlay.style.height = `${wave.offsetHeight}px`; }
+                const cover = element.querySelector('.rc-scroll-ctx-cover');
+                if (cover) { cover.style.top = `${wave.offsetTop}px`; cover.style.height = `${wave.offsetHeight}px`; }
+            }
         });
     }
     function rebuildScrollCards(view) {
@@ -7287,7 +7377,7 @@
         const { af, ed } = view.ctx;
         // 清單資料可能是物件（含 startTime）或直接是時間（VEB／SVEB 清單）。
         if (typeof item === 'object' && item && (item.isPrintSection || isSitePrintSelected(af, item, ed.dscp?.printedEventType))) return true;
-        const time = toEventTime(typeof item === 'object' && item ? item.startTime : item);
+        const time = toEventTime(item);
         if (time === null) return false;
         const selected = af.printDialog?.selectedEvents?.[ed.dscp?.printedEventType];
         if (Array.isArray(selected) && selected.some(value => toEventTime(value) === time)) return true;
@@ -7357,7 +7447,7 @@
         if (!header) return;
         let button = header.querySelector('.rc-scroll-swap');
         const data = scrollCardData(card);
-        const time = toEventTime(data?.startTime);
+        const time = toEventTime(data);
         const kinds = time === null ? [] : getScrollPrintKinds(view, data, time);
         const show = !!QUICK_PRINT_TYPES[view.ctx.type] && !kinds.includes('forced') && (kinds.includes('selected') || kinds.includes('section'));
         // 最近一次新增的選印（見 trackScrollNewPrints）：卡片加黃框（出現時閃一下）並在時間旁標「新選印」。
@@ -7382,7 +7472,7 @@
             button.addEventListener('click', event => {
                 event.preventDefault();
                 event.stopPropagation();
-                const current = toEventTime(scrollCardData(card)?.startTime);
+                const current = toEventTime(scrollCardData(card));
                 if (current !== null) swapScrollPrint(view, current, button);
             });
             const anchor = header.querySelector('.pop-out-bnt');
@@ -7429,7 +7519,7 @@
         }
     }
     function scrollItemTime(item) {
-        return toEventTime(typeof item === 'object' && item ? item.startTime : item);
+        return toEventTime(item);
     }
     // 捲到某個時間的卡片：僅選印時先依最新的選印重新篩選（換掉的那張移除、換上的加入）；不在目前這頁時換到該頁。
     function showScrollItem(view, time) {
@@ -7461,7 +7551,7 @@
             const from = (view.page - 1) * view.perPage;
             const kinds = getScrollCards(view).map(card => {
                 const data = scrollCardData(card);
-                return getScrollPrintKinds(view, data, toEventTime(data?.startTime));
+                return getScrollPrintKinds(view, data, toEventTime(data));
             });
             const printed = kinds.filter(list => list.length).length;
             const forced = kinds.filter(list => list.includes('forced')).length;
