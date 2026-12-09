@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RootiCare 標註快捷鍵
 // @namespace    https://editoreu.rooticare.com/
-// @version      1.68.9
+// @version      1.69.4
 // @description  以數字鍵與滑鼠中鍵新增、修改或刪除 V / S / N 標籤；支援區間篩選修改、早搏判讀、W / S 心電圖縮放與 A / D 半步切換時間。
 // @author       Alex
 // @homepageURL  https://github.com/NineKey1028/userscripts/tree/main/scripts/rooticare
@@ -154,7 +154,7 @@
  *                          Min／Max HR、Max HR Sinus、Longest R-R（報告固定印出，只能檢視與改標籤）及 V、S 各清單、Pause、Event Tag、Tachy／Brady 的選印集中在一起，上方分頁切換清單，
  *                          A／D 到清單頭尾時換到前後清單；操作與各清單的選印清單相同（沒有 Group），
  *                          不必開事件清單，修改後自動上傳選印；按 Esc 或心電圖視窗的 X 時一併關閉；Event Tag 心電圖同樣標出選印範圍並可點選移動；AF、Spéc. 清單的選印不在其中
- *   Event Tag 心電圖視窗   滑鼠移到心電圖（上方 20 秒或下方 60 秒長條）出現 10 秒虛線框，點一下即把選印時間移過去，
+ *   Event Tag 心電圖視窗   滑鼠移到心電圖（上方 20 秒或下方 60 秒長條）出現 10 秒淡藍色底色框，點一下即把選印時間移過去，
  *                          取代逐次點 ◀ ▶；以 ◀ ▶ 的 5 秒步距對齊，範圍與網站相同；實線框為目前的選印範圍；
  *                          框內最後 2 秒以灰色標示（與清單上的灰色區塊相同，報告只印出前 8 秒）；
  *                          選印在畫面外時（紀錄開頭附近的標籤可用 ◀ ▶ 移出），60 秒長條邊緣標示選印時間；
@@ -7917,15 +7917,15 @@
     const tagPrintStyle = document.createElement('style');
     tagPrintStyle.textContent = `
         .rc-tagwin { pointer-events:none; }
-        .rc-tagwin.is-current { fill:none; stroke:#d88f3f; stroke-width:1.5; }
-        .rc-tagwin.is-hover { fill:none; stroke:#2c6aa0; stroke-width:1.5; stroke-dasharray:6 4; }
+        .rc-tagwin.is-current { fill:rgba(255,152,0,.1); stroke:none; }
+        .rc-tagwin.is-hover { fill:rgba(33,150,243,.1); stroke:none; }
         .rc-tagwin-text { pointer-events:none; fill:#2c6aa0; font:600 11px Arial,"Microsoft JhengHei",sans-serif; }
         .rc-tagwin-cut { pointer-events:none; fill:rgba(0,0,0,.08); }
         .rc-tagwin-edge { pointer-events:none; fill:#d88f3f; font:600 11px Arial,"Microsoft JhengHei",sans-serif; }
     `;
     document.head.appendChild(tagPrintStyle);
     let tagHover = null; // { start } 滑鼠所在位置對應的起點
-    // 在每條波形上畫出目前的選印範圍（實線）與滑鼠位置的範圍（虛線）。
+    // 在每條波形上以底色畫出目前的選印範圍（淡橘色）與滑鼠位置的範圍（淡藍色）。
     function drawTagPrintWindows() {
         const ctx = getTagPrintContext();
         for (const node of document.querySelectorAll('.rc-tagwin, .rc-tagwin-text, .rc-tagwin-cut, .rc-tagwin-edge')) {
