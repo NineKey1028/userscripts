@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RootiCare 標註快捷鍵
 // @namespace    https://editoreu.rooticare.com/
-// @version      1.69.4
+// @version      1.69.5
 // @description  以數字鍵與滑鼠中鍵新增、修改或刪除 V / S / N 標籤；支援區間篩選修改、早搏判讀、W / S 心電圖縮放與 A / D 半步切換時間。
 // @author       Alex
 // @homepageURL  https://github.com/NineKey1028/userscripts/tree/main/scripts/rooticare
@@ -102,6 +102,7 @@
  *                          右側 Minimap 為所有燈號（左側深色條／「印」＝選印、★ 或金色圓點＝星號，藍框為畫面中的卡片），
  *                          左側為編號刻度；張數多時燈號維持可辨識的大小，Minimap 跟著清單捲動；點燈號跳到該張，
  *                          點空白處或拖曳可捲動，在 Minimap 上滾動滾輪即捲動清單；「返回分頁」或 Esc 回到原本的分頁，停在目前這張所在的頁。
+ *                          捲動檢視的視窗高度固定為填滿瀏覽器視窗（下緣留 16 px），不隨原本分頁的高度，也不會超出視窗下方；縮放視窗時跟著調整
  *                          捲動檢視只有 Esc（返回分頁）一個按鍵，沒有其他快捷鍵；選印清單開著時 Esc 只關閉選印清單；
  *                          Shift 區間選取中按 Esc 只取消區間，不返回分頁
  *                          Minimap 上方「▲ 頂端」回到這頁第一張；「放大 ECG」隱藏評分欄，心電圖拉寬到填滿卡片，高度不變、格子維持正方形（波形跟著變高，標籤可照常修改）；
@@ -5838,7 +5839,8 @@
     };
     const SCROLL_DIALOG_IDS = ['af-hr-dialog', 'af-rr-dialog', 'af-event-dialog'];
     const SCROLL_ALL_PER_PAGE = 100000; // 捲動檢視時的每頁張數（全部放在同一頁）
-    const SCROLL_MIN_HEIGHT = 320; // 卡片捲動區的最小高度（原本清單很短時）
+    const SCROLL_MIN_HEIGHT = 320; // 卡片捲動區的最小高度（瀏覽器視窗很矮時）
+    const SCROLL_VIEW_BOTTOM_GAP = 16; // 清單視窗下緣與瀏覽器視窗底部的距離（px）
     const SCROLL_LIVE_MARGIN = '1200px 0px'; // 捲動區上下這個範圍內的卡片才參與網站的更新（其餘暫停，見 suspendScrollCard）
     const SCROLL_TOP_OFFSET = 48; // Minimap 面板的上緣（清單標題列下方）
     const SCROLL_MAP_WIDTH = 88; // 右側 Minimap 面板寬度
@@ -6365,20 +6367,16 @@
             panel: null, map: null, mapView: null, cells: [], count: 0, modSignature: scrollModSignature(ctx.af), timer: null, loadJob: null,
             modItems: (Array.isArray(ctx.af.ecgAnno?.modifiedData) ? ctx.af.ecgAnno.modifiedData : []).map(item => JSON.stringify(item)) };
         scrollView = view;
-        // 捲動區高度：使整個清單視窗與原本分頁時一樣高（先量原本的高度，改版後再補上差距）。
+        // 捲動區高度：固定讓整個清單視窗填滿瀏覽器視窗（見 fitScrollHeight），不沿用原本分頁的高度。
         const content = view.content = ctx.dialog.querySelector('.content-blk');
         if (!content) { scrollView = null; return; }
-        const dialogBox = ctx.root.querySelector('.ngdialog-content') || ctx.dialog;
-        const originalDialog = dialogBox.offsetHeight;
-        const originalContent = content.offsetHeight;
+        view.dialogBox = ctx.root.querySelector('.ngdialog-content') || ctx.dialog;
         // 先改成一欄再換頁：網站依卡片當時的寬度畫心電圖。
         ctx.root.classList.add('rc-scroll-mode');
         ctx.root.classList.toggle('rc-scroll-paged', scrollPer < SCROLL_ALL_PER_PAGE);
-        alignScrollTop(view, false);
-        content.style.height = `${Math.max(SCROLL_MIN_HEIGHT, originalContent)}px`;
-        const adjusted = Math.max(SCROLL_MIN_HEIGHT, content.offsetHeight + originalDialog - dialogBox.offsetHeight);
-        content.style.height = `${adjusted}px`;
+        alignScrollTop(view);
         ctx.root.scrollTop = 0;
+        fitScrollHeight(view);
         setScrollPages(ctx, splitScrollPages(flat, scrollPer), scrollPer, startPage);
         const panel = view.panel = document.createElement('div');
         panel.className = 'rc-scroll-panel' + (view.scored ? '' : ' is-plain');
@@ -6415,7 +6413,7 @@
         // Minimap 的高度會隨上方計數文字變動，大小改變時重新排列燈號，避免超出面板。
         view.mapObserver = new ResizeObserver(() => layoutScrollMap(view));
         view.mapObserver.observe(view.map);
-        view.onResize = () => layoutScrollMap(view);
+        view.onResize = () => { fitScrollHeight(view); layoutScrollMap(view); };
         content.addEventListener('scroll', view.onScroll, { passive: true });
         window.addEventListener('resize', view.onResize);
         // 滑鼠按在卡片上即設為目前這張（藍框）。
@@ -6571,6 +6569,7 @@
             view.content.scrollTop = 0;
         }
         alignScrollTop(view);
+        fitScrollHeight(view);
         updateScrollZoom(view);
         // 網頁縮放（視窗寬度改變）時網站依新寬度重畫心電圖，但灰色遮罩（ecgMask）只在卡片建立時畫一次，
         // 留著舊寬度會與心電圖錯位、蓋到右側評分欄：心電圖寬度改變時重建所有卡片。
@@ -6626,8 +6625,7 @@
     // 清空後重建所有卡片（網站重新建立卡片並以目前寬度畫心電圖與灰色遮罩），重建後停在原本畫面最上方的那張。
     // 頁碼列隱藏後，右上角的 VEB／Measure（絕對定位）會壓到第一張卡片：捲動區上緣移到它下方。
     // 換成單頁後網站才收起頁碼列等列（例如 Longest R-R），捲動區會再往上移，因此每次檢查都重新校正；
-    // keepHeight 時上緣移動多少、捲動區高度就減少多少，整個清單視窗高度不變。
-    function alignScrollTop(view, keepHeight = true) {
+    function alignScrollTop(view) {
         const content = view.content;
         const tools = view.ctx.dialog.querySelector('.tool-btns');
         if (!content || !tools || tools.offsetParent !== content.offsetParent || !tools.offsetHeight) return;
@@ -6635,8 +6633,18 @@
         const next = Math.max(0, Math.round(tools.offsetTop + tools.offsetHeight + 6 - (content.offsetTop - margin)));
         if (next === margin) return;
         content.style.marginTop = next ? `${next}px` : '';
-        const height = parseFloat(content.style.height);
-        if (keepHeight && height) content.style.height = `${Math.max(SCROLL_MIN_HEIGHT, height - (next - margin))}px`;
+    }
+    // 捲動區高度：讓清單視窗的下緣停在瀏覽器視窗底部上方 SCROLL_VIEW_BOTTOM_GAP 處（固定高度，不隨卡片張數或原本分頁的高度）。
+    // 捲動區以下的內容（網站的頁碼列、對話框內距等）一併扣除；網站的 ngdialog 本身可捲動，量位置時加回它的捲動量。
+    // 視窗很矮時至少 SCROLL_MIN_HEIGHT。每次 tick 與縮放視窗時重算，上方頁碼列等高度改變也會跟著調整。
+    function fitScrollHeight(view) {
+        const { content, dialogBox } = view;
+        if (!content?.isConnected || !dialogBox?.isConnected) return;
+        const box = content.getBoundingClientRect();
+        const below = Math.max(0, dialogBox.getBoundingClientRect().bottom - box.bottom);
+        const top = box.top + (view.ctx.root.scrollTop || 0);
+        const height = Math.max(SCROLL_MIN_HEIGHT, Math.floor(window.innerHeight - SCROLL_VIEW_BOTTOM_GAP - top - below));
+        if (Math.abs(height - box.height) > 1) content.style.height = `${height}px`;
     }
     // 顯示方式（view.mode）：'' 一般（顯示評分欄）、'zoom' 放大 ECG、'context' 選印範圍；兩個按鈕互斥，再按一次回到一般。
     // 切換過的顯示方式保留到重新整理頁面（之後開啟的捲動檢視沿用，換清單、換報告也一樣），重新整理後回到一般。
