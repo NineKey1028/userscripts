@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RootiCare 標註快捷鍵 測試版
 // @namespace    https://editoreu.rooticare.com/
-// @version      1.69.5
+// @version      1.69.6
 // @description  【測試版：含早搏判讀】以數字鍵與滑鼠中鍵新增、修改或刪除 V / S / N 標籤；支援區間篩選修改、早搏判讀、W / S 心電圖縮放與 A / D 半步切換時間。
 // @author       Alex
 // @homepageURL  https://github.com/NineKey1028/userscripts/tree/main/scripts/rooticare
@@ -7925,8 +7925,8 @@
     const tagPrintStyle = document.createElement('style');
     tagPrintStyle.textContent = `
         .rc-tagwin { pointer-events:none; }
-        .rc-tagwin.is-current { fill:rgba(255,152,0,.1); stroke:none; }
-        .rc-tagwin.is-hover { fill:rgba(33,150,243,.1); stroke:none; }
+        .rc-tagwin.is-current { fill:rgba(255,152,0,.05); stroke:none; }
+        .rc-tagwin.is-hover { fill:rgba(33,150,243,.05); stroke:none; }
         .rc-tagwin-text { pointer-events:none; fill:#2c6aa0; font:600 11px Arial,"Microsoft JhengHei",sans-serif; }
         .rc-tagwin-cut { pointer-events:none; fill:rgba(0,0,0,.08); }
         .rc-tagwin-edge { pointer-events:none; fill:#d88f3f; font:600 11px Arial,"Microsoft JhengHei",sans-serif; }
