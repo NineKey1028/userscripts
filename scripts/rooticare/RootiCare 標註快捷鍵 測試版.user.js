@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RootiCare 標註快捷鍵 測試版
 // @namespace    https://editoreu.rooticare.com/
-// @version      1.69.6
+// @version      1.69.7
 // @description  【測試版：含早搏判讀】以數字鍵與滑鼠中鍵新增、修改或刪除 V / S / N 標籤；支援區間篩選修改、早搏判讀、W / S 心電圖縮放與 A / D 半步切換時間。
 // @author       Alex
 // @homepageURL  https://github.com/NineKey1028/userscripts/tree/main/scripts/rooticare
@@ -69,6 +69,7 @@
  *                 左下角顯示目前的主導程，再按一次同一個鍵回到報告預設；重新整理或重開網頁後也恢復報告預設。
  *                 只改顯示，不影響報告與標籤；切換後會另外讀取另一個導程（ch3 依網站 3 導程公式算出），
  *                 沒有該導程資料的心電圖維持報告預設；3 導程顯示（含 MP 放大圖）與列印不受影響；單導程報告按了沒有作用
+ *                 捲動檢視的「選印範圍」與 AF 清單切換 mid segment 等時段後重新載入的心電圖也一樣切換
  *   滑過標籤列或波形時，顯示紅色垂直對齊線
  *
  * 【清單】
@@ -312,6 +313,8 @@
     let leadSwapped = false;
     let leadMissingNotified = false;
     const LEAD_URL_RE = /\/ECG2\/(0|false)\/(?=(?:chSelect\/[^/]+\/ecgData|channel\/\d+\/result)(?:[?#]|$))/;
+    // 網站有時依報告的 ecgLeadMode 以 ECG2=1 取資料（例如 AF 清單切換 mid segment 時段），回應已含 ecg2，直接記下兩個導程。
+    const LEAD_URL_BOTH_RE = /\/ECG2\/(1|true)\/(?=(?:chSelect\/[^/]+\/ecgData|channel\/\d+\/result)(?:[?#]|$))/;
     const LEAD_ENTRY_LIMIT = 400;
     const leadEntries = []; // 先進先出，超過上限丟掉最舊的
     const leadSigIndex = new Map(); // 簽章 → entry
@@ -381,19 +384,45 @@
     }
     // base：網站顯示的報告主導程；switched：報告是否以 ch2 為主導程；
     // leads：undefined 尚未讀取、null 沒有其他導程、{ 1, 2, 3 } 實際的 ch1／ch2／ch3（ch3 需要時才算）。
-    function registerLeadData(base, url) {
+    // url：ECG2=0 的網址（之後以 ECG2=1 取另一個導程），沒有時為 null；other：回應已含的另一個導程（ecg2）。
+    function registerLeadData(base, url, other) {
         if (!Array.isArray(base) || !base.length) return;
-        const known = leadSigIndex.get(leadSignature(base));
-        if (known) {
-            if (!known.url) known.url = url;
-            return;
+        let entry = leadSigIndex.get(leadSignature(base));
+        if (entry) {
+            if (!entry.url && url) entry.url = url;
+        } else {
+            entry = { base, url, switched: isChannelSwitched(), leads: undefined, other: null, pending: false, sigs: [] };
+            indexLeadArray(entry, base);
+            leadEntries.push(entry);
+            while (leadEntries.length > LEAD_ENTRY_LIMIT) {
+                for (const sig of leadEntries.shift().sigs) leadSigIndex.delete(sig);
+            }
         }
-        const entry = { base, url, switched: isChannelSwitched(), leads: undefined, other: null, pending: false, sigs: [] };
-        indexLeadArray(entry, base);
-        leadEntries.push(entry);
-        while (leadEntries.length > LEAD_ENTRY_LIMIT) {
-            for (const sig of leadEntries.shift().sigs) leadSigIndex.delete(sig);
+        if (entry.leads === undefined && !entry.pending && Array.isArray(other) && other.length === base.length) {
+            entry.other = other;
+            entry.leads = entry.switched ? { 1: other, 2: entry.base } : { 1: entry.base, 2: other };
+            indexLeadArray(entry, other);
         }
+    }
+    // 捲動檢視的選印範圍把一段心電圖（已記錄的回應）切成數行，每行是新的陣列，簽章對不上。
+    // 這裡記下切片來自哪一段、哪個範圍，切換時從選定導程的整段取同一範圍（換上的切片也記下，換回時認得）。
+    const leadSlices = new WeakMap(); // 切片 → { parent: 整段（報告主導程）, first, last, base: 原本的切片, out: { 導程: 切片 } }
+    function registerLeadSlice(parent, slice, first, last) {
+        if (!Array.isArray(parent) || !Array.isArray(slice) || !slice.length) return;
+        leadSlices.set(slice, { parent, first, last, base: slice, out: {} });
+    }
+    // 回傳切片應顯示的陣列（報告預設或其他導程尚未取得時為原本的切片）；不是記錄過的切片回傳 undefined。
+    function leadSliceArray(data, lead) {
+        const info = leadSlices.get(data);
+        if (!info) return undefined;
+        const entry = lookupLead(info.parent);
+        const full = entry ? leadArray(entry, lead) : null;
+        if (!full) return info.base;
+        if (!info.out[lead]) {
+            info.out[lead] = full.slice(info.first, info.last);
+            leadSlices.set(info.out[lead], info);
+        }
+        return info.out[lead];
     }
     function lookupLead(data) {
         let entry = leadOf.get(data);
@@ -461,11 +490,16 @@
             const text = String(url);
             const mp = /\/_id\/([^/?#]+)\/morphologyV2\//.exec(text);
             if (mp) mpMeasureId = decodeURIComponent(mp[1]);
-            if (LEAD_URL_RE.test(text)) {
+            const single = LEAD_URL_RE.test(text);
+            if (single || LEAD_URL_BOTH_RE.test(text)) {
                 this.addEventListener('load', () => {
                     if (this.status < 200 || this.status >= 300) return;
                     if (this.responseType && this.responseType !== 'text') return;
-                    try { registerLeadData(JSON.parse(this.responseText)?.ecg, text); } catch (_) { /* 非 JSON */ }
+                    try {
+                        const json = JSON.parse(this.responseText);
+                        if (single) registerLeadData(json?.ecg, text);
+                        else registerLeadData(json?.ecg, null, json?.ecg2);
+                    } catch (_) { /* 非 JSON */ }
                 });
             }
         } catch (_) { /* 不影響原本的請求 */ }
@@ -566,6 +600,12 @@
             if (!scope || scope.threeChannel || scope.printMode) continue;
             const data = scope.ecgData;
             if (!Array.isArray(data) || !data.length) continue;
+            const sliced = leadSliceArray(data, lead);
+            if (sliced !== undefined) {
+                if (sliced !== data) scope.ecgData = sliced;
+                if (sliced !== leadSlices.get(data).base) swapped = true;
+                continue;
+            }
             const entry = lookupLead(data);
             if (!entry) continue;
             const next = leadArray(entry, lead) || entry.base;
@@ -6997,6 +7037,7 @@
             const first = Math.max(0, Math.round((rowFrom - dataStart) * sampleRate));
             const last = Math.min(ecg.length, Math.round((rowTo - dataStart) * sampleRate));
             const slice = ecg.slice(first, last);
+            registerLeadSlice(ecg, slice, first, last); // 主導程切換（Ctrl+1／2／3）時改顯示同一範圍的選定導程
             const idxFrom = fromIndex + first;
             const idxTo = idxFrom + slice.length;
             const seconds = slice.length / sampleRate;
