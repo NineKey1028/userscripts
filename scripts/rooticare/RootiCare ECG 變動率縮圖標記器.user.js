@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         RootiCare ECG 變動率縮圖標記器
 // @namespace    https://editoreu.rooticare.com/
-// @version      1.22.3
-// @description  依變動率、BPM、彩色波形高度／寬度、與前一跳比較（高矮寬窄快慢）、波形方向與雜訊判斷（測試版）標記 ECG 縮圖並同步標示 type；支援逐頁批次分類，以及含前一搏分類篩選的 Morphology Player 自動修改。
+// @version      1.23.0
+// @description  依變動率、BPM、彩色波形高度／寬度、與前一跳比較（高矮寬窄快慢）與波形方向標記 ECG 縮圖並同步標示 type；支援逐頁批次分類，以及含前一搏分類篩選的 Morphology Player 自動修改；縮圖選取後按 6 快速打星號；可讓縮圖其他跳依分類上色。
 // @author       Alex
 // @homepageURL  https://github.com/NineKey1028/userscripts/tree/main/scripts/rooticare
 // @supportURL   https://github.com/NineKey1028/userscripts/issues
@@ -28,7 +28,7 @@
  *   前一個點    = / ≠ 指定分類（A 視為 S；沒有前一搏時不命中）
  *   比前一跳    還 高／矮／寬／窄／快／慢（以原始波形量這一跳與前一跳後比較；量不到時不命中）
  *   波形方向    向上或向下，同時標示左側相符的 type（僅縮圖）
- *   雜訊判斷    = / ≠ 雜訊（測試版，僅縮圖；滑過選取數可看轉折次數）
+ *   其他跳顏色  縮圖中其他心搏的波形依分類上色（點不變）：V 紅、S 藍、N 黑（僅縮圖；只改變顯示，不參與篩選）
  *
  * 【批次修改】選擇「改為」分類與速度，按「▶ 批次修改」
  *   縮圖清單          逐頁修改符合條件的項目
@@ -40,6 +40,10 @@
  *   選印該心搏所屬清單（VT、Triplet、Couplet、Bigeminy 等）中的心電圖；
  *   都不屬於時選印 VEB / SVEB 清單；全部已選印時再按 5 取消。
  *   改過標籤、尚未重新 Group 的心搏，依目前標籤的連續數判斷：2 顆 Couplet、3 顆 Triplet、4 顆以上 VT。
+ *
+ * 【快速星號】選取縮圖後按 6（沒有選取時為滑鼠下方的縮圖），為這些心搏打星號（Specific）並立即儲存；
+ *   全部已有星號時再按 6 取消。各分頁（ESV／ESA／NOR.／ART.）皆可使用。
+ *   Morphology Player 開啟時，按 6 切換目前這筆（第一列）的 ☆，需按 Player 的 Sauvegarder 才會儲存。
  *
  * 【AF 標示】縮圖的心搏落在 AF 時段中時，在縮圖標籤（N／S／V／A）上方顯示 AF 圖示（與 AF 頁面心電圖上的相同）；
  *   按 B 開關，與標註快捷鍵 AF 頁面的 B 連動（任一頁隱藏，另一頁也隱藏）；預設顯示，重新整理頁面後恢復顯示；
@@ -58,6 +62,11 @@
     const DEFAULT_HEART_RATE_THRESHOLD = 100; // 心律模式預設門檻 (BPM)
     const HIGHLIGHT_COLOR = hexToRGBA(TARGET_COLOR, TARGET_COLOR_OPACITY);
     const RECLASSIFIED_HIGHLIGHT_COLOR = hexToRGBA(RECLASSIFIED_COLOR, RECLASSIFIED_COLOR_OPACITY);
+    // 「其他跳顏色」開關：縮圖中其他心搏波形的顏色。
+    // 與網站標示目前這跳的顏色相同（V 紅、S 藍）。
+    const BEAT_COLORS = { V: '#ff0000', S: '#0568f7', N: '#262626' };
+    const BEAT_MARK_CLASS = 'rc-beat-mark'; // 腳本疊加的線與漸層都帶這個類別
+    const BEAT_LINE_SPAN = 0.025; // 線上色範圍：心搏前後各占波形寬度的比例，與網站目前這跳相同
 
     const CONFIG = {
         threshold: 0.12,
@@ -105,6 +114,16 @@
             #${CONFIG.controlId} .rc-condition-editor [data-role=condition-remove], #rooticare-morphology-quick-editor .rc-condition-editor [data-role=condition-remove] { width:18px;height:20px;background:transparent;border:0;color:#889180;font-size:16px; }
             #rooticare-morphology-quick-editor .qe-toolbar { flex-wrap:wrap; }
 
+            /* 其他跳顏色：疊在網站波形上的上色線（不改網站的線，量測仍讀原本的波形與漸層）。 */
+            #right-list .${BEAT_MARK_CLASS} { pointer-events:none; }
+            #right-list path.${BEAT_MARK_CLASS} { fill:none; }
+            #${CONFIG.controlId} .rc-beat-legend { white-space:nowrap; }
+            /* 字母以 CSS 產生，避免其他腳本（例如標籤彩色化）替 V／S／N 文字改色。 */
+            #${CONFIG.controlId} .rc-beat-legend [data-beat]::before { content:attr(data-beat); font-weight:700; }
+            #${CONFIG.controlId} .rc-beat-legend [data-beat=V]::before { color:${BEAT_COLORS.V}; }
+            #${CONFIG.controlId} .rc-beat-legend [data-beat=S]::before { color:${BEAT_COLORS.S}; }
+            #${CONFIG.controlId} .rc-beat-legend [data-beat=N]::before { color:${BEAT_COLORS.N}; }
+
             /* 移出 type 或跨分類的達標格子提示淡黃；選取色交由網站處理。 */
             #right-list .ecg-trend.${CONFIG.hitClass}:not(:has(.idBackground.selectedBackground)) .idBackground:not(.move-out-color) {
                 background-color: ${HIGHLIGHT_COLOR} !important;
@@ -134,6 +153,17 @@
             #${CONFIG.controlId} .rc-condition-editor [data-role=conditions],
             #${CONFIG.controlId} .thumbnail-batch-actions { flex-wrap:nowrap; }
             #${CONFIG.controlId} .rc-condition-editor [data-role=conditions] { align-self:stretch;align-items:stretch; }
+            /* 條件太多時只讓條件卡片區左右捲動，＋ 與右側的批次修改按鈕固定可見。
+               網站以 ::-webkit-scrollbar { display:none } 隱藏所有捲動條；設定 scrollbar-width／scrollbar-color
+               後瀏覽器改用標準捲動條而不套用該規則，舊版瀏覽器再以 ::-webkit-scrollbar 顯示。 */
+            #${CONFIG.controlId} > .rc-condition-editor { flex-shrink:1;min-width:0; }
+            #${CONFIG.controlId} .rc-condition-editor [data-role=conditions] {
+                flex-shrink:1;min-width:0;overflow-x:auto;overflow-y:hidden;padding-bottom:3px;
+                scrollbar-width:thin;scrollbar-color:#b9c9a8 #f1f5ec;
+            }
+            #${CONFIG.controlId} .rc-condition-editor [data-role=conditions]::-webkit-scrollbar { display:block;height:8px; }
+            #${CONFIG.controlId} .rc-condition-editor [data-role=conditions]::-webkit-scrollbar-track { background:#f1f5ec;border-radius:4px; }
+            #${CONFIG.controlId} .rc-condition-editor [data-role=conditions]::-webkit-scrollbar-thumb { background:#b9c9a8;border-radius:4px; }
             #${CONFIG.controlId} .rc-condition-group,
             #${CONFIG.controlId} .thumbnail-batch-actions { min-height:78px; }
             #${CONFIG.controlId} label { display: inline-flex; align-items: center; gap: 4px; margin: 0; padding: 0; font: inherit; color: inherit; white-space: nowrap; cursor: pointer; }
@@ -239,9 +269,11 @@
     }
     const isShapeCondition = condition => ['height', 'width'].includes(condition.kind);
     // 只出現在縮圖清單的條件；不加入播放器，也不參與兩處同步。
-    const THUMBNAIL_ONLY_LABELS = { direction: '波形方向', noise: '雜訊判斷(測試版)' };
-    // 只屬於單一面板的條件：前一搏分類僅在播放器，波形方向與雜訊判斷僅在縮圖清單。
-    const isLocalCondition = condition => ['previous', 'relative', 'direction', 'noise'].includes(condition.kind);
+    const THUMBNAIL_ONLY_LABELS = { direction: '波形方向', beatColors: '其他跳顏色' };
+    // 只屬於單一面板的條件：前一搏分類僅在播放器，波形方向與其他跳顏色僅在縮圖清單。
+    const isLocalCondition = condition => ['previous', 'relative', 'direction', 'beatColors'].includes(condition.kind);
+    // 顯示用的條件：不參與篩選，只改變縮圖外觀。
+    const isDisplayCondition = condition => condition.kind === 'beatColors';
     // 比前一跳：與前一跳比較振幅（高／矮）、寬度（寬／窄）與 R-R 間距（快／慢）；可加多列，兩處各自設定。
     const RELATIVE_LABELS = { taller: '高', shorter: '矮', wider: '寬', narrower: '窄', faster: '快', slower: '慢' };
     // 每列各有一個比較選項的條件（前一個點、比前一跳）。
@@ -251,7 +283,7 @@
     let thumbnailLocalConditions = [];
     let syncingConditions = false;
 
-    // 同步縮圖與播放器共用的數值條件；前一搏分類由兩處各自設定，波形方向與雜訊判斷只保留在縮圖清單。
+    // 同步縮圖與播放器共用的數值條件；前一搏分類由兩處各自設定，波形方向與其他跳顏色只保留在縮圖清單。
     // 以同步鎖阻止 change 事件互相回傳，並移除已離開 DOM 的編輯器參照。
     function synchronizeConditions(source) {
         if (syncingConditions) return;
@@ -382,9 +414,11 @@
                     + '<button type="button" data-role="condition-remove" aria-label="移除此條件" title="移除此條件">×</button>';
                 row.title = '以原始波形量這一跳與前一跳後比較；量不到時不命中。\n'
                     + '高／矮：主峰高度（mV，向上為正、向下為負，與心搏高度相同）\n寬／窄：主峰兩側回到基準線的時間\n快／慢：R-R 間距（較短為快）';
-            } else if (condition.kind === 'noise') {
-                // 找不到平坦基準線（寬高無法量測）即視為雜訊；= 只留雜訊，≠ 排除雜訊。
-                row.innerHTML = '<select data-role="condition-operator" aria-label="雜訊判斷" title="找不到平坦基準線、紅色心搏後 ST-T 段大幅來回擺動 2 次以上，或紅點旁緊接著另一個 QRS，視為雜訊"><option value="=">= 雜訊</option><option value="!=">≠ 雜訊</option></select><input type="hidden" data-role="condition-value">';
+            } else if (condition.kind === 'beatColors') {
+                // 只改變顯示，不篩選：縮圖中除了目前這跳以外的心搏波形，依分類上色。
+                row.innerHTML = '<input type="hidden" data-role="condition-operator"><input type="hidden" data-role="condition-value">'
+                    + '<span class="rc-beat-legend"><span data-beat="V"></span> 紅　<span data-beat="S"></span> 藍　<span data-beat="N"></span> 黑</span>';
+                row.title = '縮圖中其他心搏的波形依分類上色（點不變）（V 紅、S 藍、N 黑）；只改變顯示，不影響篩選。';
             } else if (condition.kind === 'direction') {
                 // 向上／向下互斥，兩者皆未勾選時此條件不生效；值存在隱藏欄位供讀取。
                 row.innerHTML = '<input type="hidden" data-role="condition-operator"><input type="hidden" data-role="condition-value">'
@@ -473,7 +507,7 @@
             else if (kind === 'relative') add({ kind, operator: MULTI_ROW_KINDS.relative.find(operator => !used(kind, operator)), value: 'previous-beat' });
             // 新增波形方向時預設勾選向上，可再改為向下或取消勾選。
             else if (kind === 'direction') add({ kind, operator: '=', value: 'up' });
-            else if (kind === 'noise') add({ kind, operator: '=', value: 'noise' });
+            else if (kind === 'beatColors') add({ kind, operator: '=', value: 'on' });
             else {
                 add({ kind, operator: '>=', value, enabled: true }, false);
                 add({ kind, operator: '<=', value, enabled: false }, false);
@@ -509,13 +543,14 @@
             return {
                 kind: row.dataset.kind,
                 // 波形方向未勾選任何一側時視為停用；前一搏分類永遠啟用。
-                enabled: row.dataset.kind === 'direction' ? text !== '' : ['previous', 'relative', 'noise'].includes(row.dataset.kind)
+                enabled: row.dataset.kind === 'direction' ? text !== '' : ['previous', 'relative', 'beatColors'].includes(row.dataset.kind)
                     || row.querySelector('[data-role="condition-enabled"]')?.checked !== false,
                 operator: row.querySelector('[data-role="condition-operator"]').value,
                 value: local ? text : text.trim() === '' ? NaN : Number(text),
             };
         });
-        return { conditions: editorConditions.filter(condition => condition.enabled), editorConditions };
+        // 顯示用的條件（其他跳顏色）不列入篩選條件，只留在 editorConditions 供同步與讀取開關。
+        return { conditions: editorConditions.filter(condition => condition.enabled && !isDisplayCondition(condition)), editorConditions };
     }
 
     // 至少需要一項條件；核對種類、運算子及數值，BPM 門檻必須大於零。
@@ -524,7 +559,6 @@
             condition.kind === 'previous' ? ['V', 'S', 'N'].includes(condition.value) && ['=', '!='].includes(condition.operator)
                 : condition.kind === 'relative' ? condition.operator in RELATIVE_LABELS && condition.value === 'previous-beat'
                 : condition.kind === 'direction' ? condition.operator === '=' && ['up', 'down'].includes(condition.value)
-                : condition.kind === 'noise' ? ['=', '!='].includes(condition.operator) && condition.value === 'noise'
                 : ['rate', 'bpm', 'height', 'width'].includes(condition.kind) && ['>=', '<='].includes(condition.operator)
                     && Number.isFinite(condition.value) && (condition.kind !== 'bpm' || condition.value > 0)
                     && (condition.kind !== 'width' || condition.value >= 0))
@@ -545,16 +579,11 @@
         }
         if (condition.kind === 'relative') return relativeMatches(metrics.relative, condition.operator);
         if (condition.kind === 'direction') {
-            // 主峰偏離基準線最大的一側；雜訊縮圖由備援基準提供方向，否則依高度正負。
+            // 主峰偏離基準線最大的一側；找不到平坦基準線時由備援基準提供方向，否則依高度正負。
             const height = metrics.height;
             const direction = metrics.direction !== undefined ? metrics.direction
                 : height == null || !Number.isFinite(height) || height === 0 ? null : height > 0 ? 'up' : 'down';
             return direction !== null && direction === condition.value;
-        }
-        if (condition.kind === 'noise') {
-            // 無法讀取波形時不知道是否為雜訊，= 與 ≠ 都不命中。
-            if (typeof metrics.noisy !== 'boolean') return false;
-            return condition.operator === '!=' ? !metrics.noisy : metrics.noisy;
         }
         const value = metrics[condition.kind];
         if (value == null || !Number.isFinite(value)) return false;
@@ -615,6 +644,13 @@
         if (!control) {
             control = document.createElement('div'); control.id = CONFIG.controlId;
             createConditionEditor(control, false, thumbnailLocalConditions);
+            // 條件區可左右捲動時，滑鼠滾輪改為左右捲動（不必去找拉條）。
+            const conditionRows = control.querySelector('[data-role="conditions"]');
+            conditionRows?.addEventListener('wheel', event => {
+                if (event.shiftKey || !event.deltaY || conditionRows.scrollWidth <= conditionRows.clientWidth) return;
+                event.preventDefault();
+                conditionRows.scrollLeft += event.deltaY;
+            }, { passive: false });
             installThumbnailBatchControl(control);
             control.addEventListener('change', scheduleUpdate);
             control.addEventListener('input', scheduleUpdate);
@@ -1261,7 +1297,7 @@
                 shape = readColoredWaveShape(thumb);
                 if (index > 0) bpm = getRedBeatBpm(thumb, dots[index], dots[index - 1]);
             } catch (_) { /* 重畫中無法量測的數值顯示缺值。 */ }
-            return { bpm, width: shape?.width, height: shape?.height, turns: shape?.turns, noisy: shape?.noisy };
+            return { bpm, width: shape?.width, height: shape?.height };
         });
         const range = (kind, digits, unit) => {
             const available = values.map(value => value[kind]).filter(value => Number.isFinite(value));
@@ -1279,8 +1315,6 @@
             shortCount: crossPage ? `本頁 ${selected.length}/${total}`
                 : selected.length === 1 ? '選取 1 搏' : `多選 ${selected.length} 搏`,
             bpm: range('bpm', 0, ''), width: range('width', 1, ' ms'), height: range('height', 3, ' mV'),
-            // 只放在選取數的滑鼠提示，方便在不同 type 觀察雜訊門檻是否合適。
-            noise: `ST-T 轉折 ${range('turns', 0, ' 次')} · 雜訊 ${values.filter(value => value.noisy === true).length} 搏`,
         };
     }
 
@@ -1302,7 +1336,7 @@
             return { text: full.replace(/（[^）]*）$/, ''), title: full };
         };
         setStatusSlots(status, {
-            count: selection ? { text: selection.shortCount, title: `${selection.count}\n${selection.noise}` } : '未選取',
+            count: selection ? { text: selection.shortCount, title: selection.count } : '未選取',
             bpm: metric('BPM', selection?.bpm),
             changed: `修改 ${thumbnailChanged}`,
             pages: `頁 ${thumbnailPages}`,
@@ -1450,9 +1484,9 @@
         return best && best.weight >= 0.5 ? best.sum / best.weight : null;
     }
 
-    // 找不到平坦基準線（視為雜訊）時，只供判斷波形方向的備援基準：
-    // 與上方相同範圍內所有線段中點的中位數；雜訊上下抖動時仍落在等電位線附近。
-    // 不用於寬度與高度，避免把雜訊縮圖的量測值當成可靠數值。樣本過少時回傳 null。
+    // 找不到平坦基準線時，只供判斷波形方向的備援基準：
+    // 與上方相同範圍內所有線段中點的中位數；波形上下抖動時仍落在等電位線附近。
+    // 不用於寬度與高度，避免把找不到基準線的縮圖量測值當成可靠數值。樣本過少時回傳 null。
     function medianWaveLevel(points, left, right) {
         const padding = (right - left) * 3;
         const levels = [];
@@ -1590,14 +1624,14 @@
                 const upper = baseline === null ? null : baseline - Math.min(...inside.map(point => point.y));
                 const lower = baseline === null ? null : baseline - Math.max(...inside.map(point => point.y));
                 const span = maxX - minX;
-                // 找不到平坦基準線即判為雜訊：寬高維持無法量測，方向改用中位數備援基準判斷。
+                // 找不到平坦基準線時寬高維持無法量測，方向改用中位數備援基準判斷。
                 const directionBase = baseline ?? medianWaveLevel(points, left, right);
                 const deviation = directionBase === null ? 0 : [directionBase - Math.min(...inside.map(point => point.y)),
                     directionBase - Math.max(...inside.map(point => point.y))].sort((a, b) => Math.abs(b) - Math.abs(a))[0];
                 value = { width: measureWaveWidth(points, baseline, minX + span * centerOffset,
                     minX + span * widthStart, minX + span * widthEnd, span * 0.01), height: baseline === null ? null
                     : Math.abs(upper) >= Math.abs(lower) ? upper : lower, baseline,
-                    noisy: baseline === null, direction: deviation > 0 ? 'up' : deviation < 0 ? 'down' : null };
+                    direction: deviation > 0 ? 'up' : deviation < 0 ? 'down' : null };
                 if (player) {
                     const center = minX + span * centerOffset;
                     // ±60 ms 納入緊鄰的小 R／深 S，避免沿整段彩線搜尋到較晚的 T 波。
@@ -1637,15 +1671,7 @@
         };
     }
 
-    // 雜訊判斷門檻，以 type 0（110 張人工標記）、type 95、type 36（336 張正常 V）調校：
-    // 1. 紅色心搏回到基線後至 500 ms 內，擺動超過「正常心搏振幅 20%」達 2 次（ST-T 段出現大幅來回擺動）；
-    //    只用大擺動計數，肌電般的細小抖動或 T 波上的小凹口不算雜訊；
-    // 2. 紅色心搏前後 80～220 ms 內出現與正常 QRS 同向、同等陡峭的尖峰（真正的心搏不可能相隔這麼近，
-    //    代表紅點不是真正的心搏）。門檻都相對於同一張縮圖的正常心搏，不受訊號大小影響。
-    const NOISE_TURN_RATIO = 0.2;
-    const NOISE_TURN_LIMIT = 2;
-
-    // 雜訊與前一跳量測只依原始取樣、取樣率、繪圖寬度和圓點位置；這些都沒變時沿用上次結果。
+    // 前一跳量測只依原始取樣、取樣率、繪圖寬度和圓點位置；這些都沒變時沿用上次結果。
     // 選取縮圖、翻頁重畫或條件更新時會反覆量同一批縮圖，快取可避免每次重算整段原始資料。
     function rawBeatCacheKey(container) {
         const wave = container.querySelector('.ecgWave');
@@ -1668,99 +1694,15 @@
         cache.set(entry.samples, { key: entry.key, value });
         return value;
     }
-    const noiseCache = new WeakMap();
     const relativeCache = new WeakMap();
-    const analyzeBeatNoise = container => cachedRawBeat(noiseCache, container, computeBeatNoise);
-
-    // 以網站提供的原始 mV 取樣分析紅色心搏附近是否為雜訊；資料或正常心搏不足時回傳 null。
-    function computeBeatNoise(container) {
-        const wave = container.querySelector('.ecgWave');
-        let scope;
-        try { scope = window.angular?.element(wave)?.isolateScope?.(); } catch (_) { /* 未載入 */ }
-        const samples = scope?.ecgData;
-        if (!Array.isArray(samples) || samples.length < 20) return null;
-        const v = samples.map(Number);
-        if (!v.every(Number.isFinite)) return null;
-        const n = v.length;
-        const seconds = Number(scope.segSec);
-        const rate = Number(scope.posInfo?.sampleRate || scope.sampleRate) || (seconds > 0 ? n / seconds : NaN);
-        const groupWidth = Number(wave.querySelector('.centerGroup')?.getAttribute('width'));
-        if (!(rate > 0) || !(groupWidth > 0)) return null;
-        const ms = value => Math.round(value * rate / 1000);
-        const median = values => {
-            const sorted = values.filter(Number.isFinite).sort((a, b) => a - b);
-            return sorted.length ? sorted[Math.floor(sorted.length / 2)] : NaN;
-        };
-        const dots = [...container.querySelectorAll('circle.anno-dot')].map(dot => ({
-            index: Math.round(Number(dot.getAttribute('cx')) / groupWidth * n), current: dot.classList.contains('current'),
-        })).filter(dot => Number.isFinite(dot.index)).sort((a, b) => a.index - b.index);
-        const center = dots.find(dot => dot.current)?.index;
-        if (!Number.isFinite(center)) return null;
-        // 局部基準：心搏前 120～400 ms 與後 250～500 ms 的中位數，避開 QRS 本身。
-        const base = index => median([...v.slice(Math.max(0, index - ms(400)), Math.max(0, index - ms(120))),
-            ...v.slice(index + ms(250), index + ms(500))]);
-        const peak = (index, radius) => {
-            const level = base(index);
-            let at = index;
-            for (let i = Math.max(0, index - radius); i <= Math.min(n - 1, index + radius); i++) {
-                if (Math.abs(v[i] - level) > Math.abs(v[at] - level)) at = i;
-            }
-            return { at, deviation: v[at] - level };
-        };
-        const others = dots.filter(dot => !dot.current && dot.index > ms(400) && dot.index < n - ms(500));
-        if (others.length < 2) return null;
-        const normals = others.map(dot => peak(dot.index, ms(40)));
-        const normalAmp = median(normals.map(item => Math.abs(item.deviation)));
-        const normalSign = Math.sign(median(normals.map(item => item.deviation)));
-        const normalSlope = median(others.map(dot => Math.max(...v.slice(dot.index - ms(40), dot.index + ms(40))
-            .map((value, i, list) => i ? Math.abs(value - list[i - 1]) : 0))));
-        if (!(normalAmp > 0) || !(normalSlope > 0)) return null;
-        const level = base(center);
-        const red = peak(center, ms(60));
-        const settled = Math.max(0.15 * Math.abs(red.deviation), 0.2 * normalAmp);
-        // 從紅色心搏峰值往外走到回到基線附近，寬 QRS 的切跡不算雜訊。
-        const complexEnd = direction => {
-            let i = red.at;
-            while (Math.abs(i - center) < ms(250) && i > 0 && i < n - 1 && Math.abs(v[i] - level) > settled) i += direction;
-            return Math.abs(i - center);
-        };
-        let spike = false;
-        for (const direction of [1, -1]) {
-            for (let i = center + direction * Math.max(ms(80), complexEnd(direction)); !spike && Math.abs(i - center) <= ms(220)
-                && i > 0 && i < n; i += direction) {
-                const deviation = v[i] - level;
-                spike = Math.abs(v[i] - v[i - 1]) >= 0.6 * normalSlope && Math.abs(deviation) >= 0.5 * normalAmp
-                    && Math.sign(deviation) === normalSign;
-            }
-        }
-        const from = center + Math.max(ms(100), complexEnd(1)), to = Math.min(n, center + ms(500));
-        const threshold = NOISE_TURN_RATIO * normalAmp;
-        let direction = 0, extreme = v[from], turns = 0;
-        for (let i = from; i < to; i++) {
-            const delta = v[i] - extreme;
-            if (direction >= 0 && delta < -threshold) {
-                if (direction > 0) turns++;
-                direction = -1; extreme = v[i];
-            } else if (direction <= 0 && delta > threshold) {
-                if (direction < 0) turns++;
-                direction = 1; extreme = v[i];
-            } else if ((direction > 0 && v[i] > extreme) || (direction < 0 && v[i] < extreme)) {
-                extreme = v[i];
-            }
-        }
-        return { turns, spike, noisy: spike || turns >= NOISE_TURN_LIMIT };
-    }
 
     function readColoredWaveShape(container, player = false) {
         const pixels = readColoredWavePixels(container, player);
         if (!pixels) return null;
         const scale = readWaveScale(container);
-        // 雜訊：找不到平坦基準線，或紅色心搏附近的原始資料判為雜訊；播放器不使用此判斷。
-        const noise = player ? null : analyzeBeatNoise(container);
         return {
             width: pixels.width != null && scale.msPerPixel != null ? pixels.width * scale.msPerPixel : null,
             height: pixels.height != null && scale.mvPerPixel != null ? pixels.height * scale.mvPerPixel : null,
-            noisy: pixels.noisy || Boolean(noise?.noisy), turns: noise?.turns ?? null, spike: noise?.spike ?? null,
             direction: pixels.direction,
         };
     }
@@ -1832,7 +1774,7 @@
         if (!(relative.rr > 0) || !(relative.previousRr > 0)) return false;
         return operator === 'faster' ? relative.rr < relative.previousRr : operator === 'slower' ? relative.rr > relative.previousRr : false;
     }
-    // 縮圖：心搏位置由圓點座標換算為原始取樣位置（與雜訊判斷相同）。
+    // 縮圖：心搏位置由圓點座標換算為原始取樣位置。
     const readThumbnailRelative = thumb => cachedRawBeat(relativeCache, thumb, computeThumbnailRelative);
     function computeThumbnailRelative(thumb) {
         const wave = thumb.querySelector('.ecgWave');
@@ -2112,6 +2054,70 @@
             }
         }
         refreshAFMarks();
+        refreshBeatColors((settings.editorConditions || []).some(isDisplayCondition));
+    }
+
+    // 其他跳顏色：網站只把目前這跳的點與線上色（點為紅色；線以水平漸層在波形中央前後各 2.5% 上色），
+    // 其他跳一律灰黑。開啟時替非目前的 V／S 心搏的線換色（點維持原樣，疊色點會與原本的點重疊）：
+    //   疊上同一條波形的複本，筆畫用自己的漸層，只在該心搏前後各 2.5% 顯示顏色（與網站目前這跳相同的範圍與漸變），
+    //   其餘部分透明，看起來就像原本的線在這段換了顏色。
+    // N 本來就是黑色不必疊。心搏位置取自網站的點（點綁定的資料就是該心搏的位置）。分類取自縮圖波形的 annoData（位置 → N／A／V），網站的 A 即面板的 S；點綁定的資料就是該心搏的位置。
+    // 不改網站原本的點、線與漸層：其他條件讀到的顏色與波形不變（腳本讀取時取第一個漸層與 path.ecg-path，疊加的都排在後面）。
+    const SVG_NS = 'http://www.w3.org/2000/svg';
+    let beatGradientSerial = 0;
+    function beatMark(svg, existing, key, tag) {
+        let mark = existing.get(key);
+        if (!mark) {
+            mark = document.createElementNS(SVG_NS, tag);
+            mark.setAttribute('class', BEAT_MARK_CLASS);
+            mark.dataset.key = key;
+        }
+        existing.delete(key);
+        return mark;
+    }
+    function setAttrs(element, values) {
+        for (const [name, value] of Object.entries(values)) {
+            if (element.getAttribute(name) !== value) element.setAttribute(name, value);
+        }
+    }
+    function refreshBeatColors(on) {
+        for (const thumb of document.querySelectorAll('#right-list .ecg-trend')) {
+            const wave = thumb.querySelector('.ecgWave');
+            const svg = wave?.querySelector('svg');
+            if (!svg) continue;
+            const existing = new Map([...svg.querySelectorAll(`.${BEAT_MARK_CLASS}`)].map(mark => [mark.dataset.key, mark]));
+            const path = svg.querySelector('path.ecg-path');
+            if (on && path) {
+                const anno = window.angular?.element(wave).isolateScope?.()?.annoData;
+                const offsetX = path.transform?.baseVal?.consolidate?.()?.matrix?.e || 0;
+                const half = (Number(svg.getAttribute('width')) || svg.getBoundingClientRect().width) * BEAT_LINE_SPAN;
+                const d = path.getAttribute('d');
+                const transform = path.getAttribute('transform') || '';
+                const strokeWidth = getComputedStyle(path).strokeWidth;
+                for (const dot of svg.querySelectorAll('circle.anno-dot:not(.current)')) {
+                    const site = anno?.[dot.__data__];
+                    const beat = site === 'V' ? 'V' : site === 'A' || site === 'S' ? 'S' : null;
+                    const cx = Number(dot.getAttribute('cx'));
+                    if (!beat || !Number.isFinite(cx)) continue;
+                    const pos = String(dot.__data__);
+                    // 漸層：座標用線複本的座標系（扣掉波形的水平位移），中央為心搏位置。
+                    const gradient = beatMark(svg, existing, `grad:${pos}`, 'linearGradient');
+                    if (!gradient.id) {
+                        gradient.id = `rc-beat-grad-${++beatGradientSerial}`;
+                        gradient.innerHTML = '<stop offset="0" stop-opacity="0"></stop><stop offset="0.5" stop-opacity="1"></stop><stop offset="1" stop-opacity="0"></stop>';
+                    }
+                    setAttrs(gradient, { gradientUnits: 'userSpaceOnUse', x1: (cx - offsetX - half).toFixed(2), x2: (cx - offsetX + half).toFixed(2), y1: '0', y2: '0' });
+                    for (const stop of gradient.children) if (stop.getAttribute('stop-color') !== BEAT_COLORS[beat]) stop.setAttribute('stop-color', BEAT_COLORS[beat]);
+                    if (gradient.parentNode !== svg) svg.appendChild(gradient);
+                    // 線：同一條波形的複本，畫在原本的線上方。
+                    const line = beatMark(svg, existing, `line:${pos}`, 'path');
+                    setAttrs(line, { d, transform, stroke: `url(#${gradient.id})`, 'stroke-width': strokeWidth });
+                    if (line.parentNode !== path.parentNode) path.after(line);
+                }
+            }
+            // 關閉、分類改變或網站重畫後不再需要的疊加一律移除。
+            for (const mark of existing.values()) mark.remove();
+        }
     }
 
     // 以 scheduled 合併短時間多次 DOM 通知，180 ms 後統一更新縮圖標記。
@@ -2152,8 +2158,9 @@
             const relevant = records.some(record => {
                 // 腳本自己加上或移除的 AF 圖示不算網站變動。
                 if (record.type === 'childList' && [...record.addedNodes, ...record.removedNodes]
-                    .every(node => node.classList?.contains('rc-af-mark'))) return false;
-                if (record.type === 'attributes' && record.target.classList?.contains('rc-af-mark')) return false;
+                    .every(node => node.classList?.contains('rc-af-mark') || node.classList?.contains(BEAT_MARK_CLASS))) return false;
+                if (record.type === 'attributes' && (record.target.classList?.contains('rc-af-mark')
+                    || record.target.classList?.contains(BEAT_MARK_CLASS))) return false;
                 const statusTarget = record.target instanceof Element ? record.target : record.target.parentElement;
                 if (statusTarget?.closest(`#${CONFIG.controlId} [data-role="batch-status"]`)) return false;
                 if (record.target instanceof Element && record.target.closest(`#${PLAYER_CONTROL_ID}`)) return false;
@@ -2716,6 +2723,101 @@
         event.preventDefault();
         event.stopImmediatePropagation();
         if (!printBusy) togglePrintForSelection();
+    }, true);
+
+    // MP 快速星號：按 6 為選取的縮圖（沒有選取時為滑鼠下方的縮圖）打星號；全部已有星號時改為取消。
+    // 星號即網站的 Specific 事件：以心搏時間（與 Player 的 startTime 相同，見 segmentTime）存在
+    // specificEvents（{ 時間: 備註 }），與 AF 頁面、Player 的 ☆ 是同一份資料。
+    // 與 5 相同，直接讀寫網站保存的資料：每次重新讀取，避免覆蓋其他頁面的變更。
+    // Player 開啟時，改為切換 Player 目前這筆（第一列，即 1～4 分類的對象）的 ☆，由 Player 的 Sauvegarder 一併儲存。
+    const STAR_KEY = '6';
+    let starBusy = false;
+    let starTally = null;
+
+    // 縮圖的時間：網站載入過 Player 波形後 segment.timestamp 才有值；沒有時依 MP 資料的檔案資訊
+    // （fileMetadatas：各段起始位置、起始時間與實際取樣率）由絕對位置換算，與 Player 的 startTime 算法相同（取整秒）。
+    function segmentTime(scope, segment) {
+        const stamp = segment?.timestamp;
+        if (stamp !== null && stamp !== undefined && stamp !== '' && Number.isFinite(Number(stamp))) return Number(stamp);
+        const index = Number(segment?.absoluteIndex);
+        const files = scope?.morphology?.originData?.fileMetadatas;
+        if (!Number.isFinite(index) || !Array.isArray(files)) return null;
+        const file = files.find(item => index >= Number(item.startAbsIdx) && index < Number(item.endAbsIdx));
+        const rate = Number(file?.sampleRate);
+        if (!file || !(rate > 0) || !Number.isFinite(Number(file.startTime))) return null;
+        return Math.floor(Number(file.startTime) + (index - Number(file.startAbsIdx)) / rate);
+    }
+
+    async function toggleStarForSelection() {
+        const scope = thumbnailScope();
+        const segments = selectedPrintSegments(scope);
+        const times = [...new Set(segments.map(segment => segmentTime(scope, segment)).filter(Number.isFinite))];
+        if (!times.length) { printToast(segments.length ? '找不到這些縮圖的時間' : '請先選取縮圖', true); return; }
+        const user = scope?.rooticare?.selectedUser;
+        const ids = { vendorId: user?.vendorId, idNumber: user?.idNumber, measureId: readStoredId('_measureId') };
+        // 直接重新整理 MP 頁面時網站不會記下紀錄編號（網站自己的儲存也會失敗），需從報告頁重新進入。
+        if (!ids.vendorId || !ids.idNumber || !ids.measureId) { printToast('找不到紀錄編號，請從報告頁重新進入 MP', true); return; }
+        starBusy = true;
+        try {
+            const manager = window.angular.element(document.body).injector().get('WppManager');
+            // 還沒有任何星號時網站回傳空內容（部分情況為 404），視為空清單；其他錯誤則中止，避免覆蓋。
+            const stored = await manager.Af.getSpecificEvents(ids.vendorId, ids.idNumber, ids.measureId)
+                .then(plainData).catch(error => { if (error?.status === 404) return null; throw error; });
+            // 網站存的是 { 時間: 備註 }（與 Player 儲存時送出的相同），星號清單即其中的時間。
+            const tips = {};
+            if (stored && typeof stored === 'object') {
+                for (const [key, note] of Object.entries(stored)) {
+                    if (/^\d+$/.test(key)) tips[key] = typeof note === 'string' ? note : String(note ?? '');
+                }
+            }
+            const remove = times.every(time => time in tips); // 全部已有星號時改為取消
+            const changed = times.filter(time => remove ? time in tips : !(time in tips));
+            for (const time of changed) {
+                if (remove) delete tips[time];
+                else tips[time] = '';
+            }
+            await manager.Af.postSpecificEvents(ids.vendorId, ids.idNumber, ids.measureId, tips);
+            // MP 頁面載入時讀過一份星號，開啟 Player 會沿用；與 Player 儲存後相同，同步更新這份資料，
+            // 之後在 Player 儲存才不會蓋掉這次的變更。
+            const pageEvents = scope?.morphology?.specificEvents;
+            if (pageEvents) {
+                const tms = Object.keys(tips).map(Number).sort((a, b) => a - b);
+                scope.$applyAsync(() => {
+                    pageEvents.ogModifiedData = { tms: tms.slice(), tips: { ...tips } };
+                    if (pageEvents.modifiedData) pageEvents.modifiedData = { tms: tms.slice(), tips: { ...tips } };
+                });
+            }
+            if (!starTally || starTally.remove !== remove || !document.getElementById('rc-mp-print-toast')?.style.opacity.startsWith('1')) {
+                starTally = { remove, count: 0 };
+            }
+            starTally.count += changed.length;
+            printToast(`${remove ? '☆ 已取消星號' : '★ 已加星號'}：${starTally.count} 張`);
+        } catch (error) {
+            printToast(`打星號失敗：${error?.message || error?.statusText || error?.status || error}`, true);
+        } finally {
+            starBusy = false;
+        }
+    }
+
+    document.addEventListener('keydown', event => {
+        if (event.key !== STAR_KEY || event.repeat || event.isComposing
+            || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+        if (event.target.closest?.('input:not([type="checkbox"]), textarea, select, [contenteditable="true"]')) return;
+        if (playerRunning || thumbnailRun) return; // 自動修改中：交給暫停處理，不打星號
+        if (document.querySelector('.ngdialog')) {
+            const star = document.querySelector('.ngdialog .wave-frame > .wave input.ckbox[ng-model="ecgWaveData.isSpecific"]');
+            if (!star) return;
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            star.click();
+            const time = star.closest('.wave').querySelector('span')?.textContent.trim();
+            printToast(`${star.checked ? '★ 已加星號' : '☆ 已取消星號'}${time ? `：${time}` : ''}（按 Sauvegarder 儲存）`);
+            return;
+        }
+        if (!document.querySelector('.morphology > .container')) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        if (!starBusy) toggleStarForSelection();
     }, true);
 
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init, { once: true });
