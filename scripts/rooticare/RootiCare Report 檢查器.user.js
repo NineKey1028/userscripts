@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         RootiCare Report 檢查器
 // @namespace    https://editoreu.rooticare.com/
-// @version      2.28.2
-// @description  檢查 Longest R-R 間隔、Min. / Max. / Max. sinus HR 與 ECG 平均心率、是否為全報告 ECG 平均最慢 / 最快、Longest R-R 與 ECG 最長間隔是否一致、Max. sinus 的 S / V 標籤、VT 心率範圍低於 100 bpm，以及 Specifics Note / Summary 雙向一致性。
+// @version      2.29.1
+// @description  檢查 Longest R-R 間隔、Min. / Max. / Max. sinus HR 與 ECG 平均心率、是否為全報告 ECG 平均最慢 / 最快、Longest R-R 與 ECG 最長間隔是否一致、Max. sinus 的 S / V 標籤、VT 心率範圍低於 100 bpm、Event Tags 間隔小於 1 分鐘（縮圖重疊），以及 Specifics Note / Summary 雙向一致性。
 // @author       Alex
 // @homepageURL  https://github.com/NineKey1028/userscripts/tree/main/scripts/rooticare
 // @supportURL   https://github.com/NineKey1028/userscripts/issues
@@ -17,10 +17,11 @@
 // ==/UserScript==
 
 // 使用教學：開啟 RootiCare Report 預覽，腳本會自動檢查報告並顯示異常提示。
-// 檢查項目：Longest R-R 與實際間隔、Min. / Max. / Max. sinus HR 與 ECG 平均、Min. / Max. / Max. sinus 是否為全報告平均最慢 / 最快、Longest R-R 與 ECG 最長間隔、Max. sinus 標籤、VT 心率範圍，以及 Specifics Note / Summary 雙向一致性。
+// 檢查項目：Longest R-R 與實際間隔、Min. / Max. / Max. sinus HR 與 ECG 平均、Min. / Max. / Max. sinus 是否為全報告平均最慢 / 最快、Longest R-R 與 ECG 最長間隔、Max. sinus 標籤、VT 心率範圍、Event Tags 間隔，以及 Specifics Note / Summary 雙向一致性。
 // HR 平均：取 ECG 片段內各間隔顯示 BPM 的平均，與標題數字相差超過 toleranceBpm（±10）才提示。
 // 平均最快 / 最慢：其他 ECG 片段平均比 Min. HR 慢、或比 Max. HR / Max. sinus 快超過 toleranceBpm 才提示；Max. sinus 只與無 S / V 標籤、且非 AF 的片段比較（片段內有 AF 圖示即為 AF；沒有圖示時再以時間軸 AF 時段判斷，同標註快捷鍵）。
 // VT 提示條件：可讀取的 HR 範圍全部低於 100 bpm。
+// Event Tags：兩個 tag 時間相差不到 1 分鐘時，縮圖會重疊，於較晚的 tag 提示與前一個 tag 相隔幾秒。
 // 點擊提示旁的箭頭：跳至對應 ECG；R-R 與 Min. / Max. / Max. sinus 平均更慢 / 更快提示的時間按鈕可複製目標時間。
 // 報告內容更新後會重新檢查；提示供人工核對使用，不會修改報告內容。
 
@@ -43,6 +44,12 @@
         ].join(', '),
         vtStatSelector: `[ng-show="checkEventStat('vt', arrData.tms)"]`,
         maxSinusSelector: '[ng-show="af.record.maxSinusHR.time > 0"]',
+        // Event Tags 首頁與分頁卡片；兩個 tag 相差小於 eventTagGapSeconds 秒時縮圖重疊。
+        eventTagSelector: [
+            '[ng-repeat="arrData in af.printDialog.firstTag track by $index"]',
+            '[ng-repeat="pageData in af.printPartitionData.tagData track by $index"] [ng-repeat="arrData in pageData track by $index"]',
+        ].join(', '),
+        eventTagGapSeconds: 60,
         // Min. / Max. / Max. sinus HR 卡片；label 用於提示文字，toleranceBpm 為可容許的 ± 差距，
         // extreme 表示該值應為全報告 ECG 平均最慢（slowest）或最快（fastest），sinusOnly 只與無 S / V 標籤的片段比較。
         hrCards: [
@@ -61,6 +68,7 @@
     let vtIndicators = [];
     let specificsIndicators = [];
     let hrIndicators = [];
+    let tagIndicators = [];
     let observer;
     let scanTimer;
     let target = null;
@@ -439,6 +447,34 @@
         return findings;
     }
 
+    // 依時間排序 Event Tags，相鄰兩個 tag 相差小於 eventTagGapSeconds 時，於較晚的 tag 提示。
+    // 時間取自卡片 scope 的 arrData.tms（秒）；讀不到時間的卡片略過。編號取標題開頭數字，沒有時用排列順序。
+    function getCloseEventTagFindings(report) {
+        const tags = [...report.querySelectorAll(CONFIG.eventTagSelector)]
+            .map((card, index) => {
+                const ecg = card.querySelector('.event-ecg-blk');
+                const time = ecg ? getStripTime(ecg) : null;
+                if (time === null) return null;
+                const title = (card.querySelector('.event-ecg-header-blk')?.innerText || '').trim().replace(/\s+/g, ' ');
+                return { ecg, time, number: title.match(/^(\d+)\b/)?.[1] || String(index + 1), timestamp: extractTimestamp(title) };
+            })
+            .filter(Boolean)
+            .sort((a, b) => a.time - b.time);
+        const findings = [];
+        for (let index = 1; index < tags.length; index += 1) {
+            const previous = tags[index - 1];
+            const current = tags[index];
+            const gap = current.time - previous.time;
+            if (gap >= CONFIG.eventTagGapSeconds) continue;
+            findings.push({
+                target: current.ecg,
+                message: `Event Tag ${current.number} 與 ${previous.number} 相隔 ${Math.round(gap)} 秒`,
+                timestamp: current.timestamp,
+            });
+        }
+        return findings;
+    }
+
     // 定位 Max. sinus 的 ECG，收集畫面中出現的 S / V 標籤並去重。
     // 只檢查既有顯示標籤，沒有 S / V 時回傳 null，不以心率推測分類。
     function getMaxSinusTagFinding(report) {
@@ -496,7 +532,7 @@
                 // 固定提示從最新狀態取目標，多筆提示從目前陣列查 ID；目標已卸載時不跳轉。
                 const resolvedTarget = id === CONFIG.indicatorId ? target
                     : id === CONFIG.maxSinusIndicatorId ? maxSinusTarget
-                        : [...vtIndicators, ...specificsIndicators, ...hrIndicators].find(item => item.element.id === id)?.target;
+                        : [...vtIndicators, ...specificsIndicators, ...hrIndicators, ...tagIndicators].find(item => item.element.id === id)?.target;
                 if (!resolvedTarget?.isConnected) return;
                 // 尊重使用者的減少動態效果設定；正常模式平滑捲動，減少動態時立即定位。
                 const behavior = matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
@@ -595,6 +631,7 @@
             ...vtIndicators,
             ...specificsIndicators,
             ...hrIndicators,
+            ...tagIndicators,
         ].filter(item => item.target?.isConnected && item.element?.isConnected && item.element.style.display !== 'none');
         if (!items.length) return;
 
@@ -706,6 +743,8 @@
             specificsIndicators = [];
             hrIndicators.forEach(item => item.element.remove());
             hrIndicators = [];
+            tagIndicators.forEach(item => item.element.remove());
+            tagIndicators = [];
             return;
         }
 
@@ -763,6 +802,19 @@
         });
         previousHrIndicators.forEach(item => {
             if (!hrIndicators.some(current => current.element === item.element)) item.element.remove();
+        });
+
+        // Event Tags 間隔過近：每組各一個提示，附較晚 tag 的時間按鈕。
+        const previousTagIndicators = tagIndicators;
+        tagIndicators = getCloseEventTagFindings(report).map((finding, index) => {
+            const element = ensureIndicator(`rooticare-report-checker-tag-indicator-${index}`, true);
+            element.querySelector('.message').textContent = finding.message;
+            setTimestampButton(element, finding.timestamp);
+            element.style.display = 'flex';
+            return { target: finding.target, element };
+        });
+        previousTagIndicators.forEach(item => {
+            if (!tagIndicators.some(current => current.element === item.element)) item.element.remove();
         });
 
         const intervals = getDisplayedIntervals(report);
