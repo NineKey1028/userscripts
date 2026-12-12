@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RootiCare 標註快捷鍵 測試版
 // @namespace    https://editoreu.rooticare.com/
-// @version      1.69.7
+// @version      1.71.0
 // @description  【測試版：含早搏判讀】以數字鍵與滑鼠中鍵新增、修改或刪除 V / S / N 標籤；支援區間篩選修改、早搏判讀、W / S 心電圖縮放與 A / D 半步切換時間。
 // @author       Alex
 // @homepageURL  https://github.com/NineKey1028/userscripts/tree/main/scripts/rooticare
@@ -73,7 +73,6 @@
  *   滑過標籤列或波形時，顯示紅色垂直對齊線
  *
  * 【清單】
- *   HR Min／Max／Max sinus  「排除 ±1 分」移除後面相近時間的心電圖，再按一次取消；選印後保留，標題列可還原
  *   Max HR sinus            標題列「排除 AF 時段」（預設關）：開啟後移除與 AF 時段重疊的心電圖；
  *                          「排除高於 Max HR」（預設關）：開啟後移除平均 HR 高於 Max HR 方塊數值的心電圖；
  *                          「排除含 V／S」（預設關）：開啟後移除 10 秒內有 V 或 S 標籤的心電圖
@@ -97,11 +96,15 @@
  *                          與卡片右上角的清單 HR 相差超出 ±10 BPM 扣 40 分；另檢查合理心率：平均超出 30–220 bpm 扣 60 分，
  *                          單一 R-R 超過 2.5 秒或短於 0.27 秒各扣 40 分（多半是漏標、重複標註或雜訊）；
  *                          Max HR sinus 另檢查含 V／S 標籤或與 AF 時段重疊（皆為零分）；
+ *                          Max HR sinus 還沒有選印時，第一個位置留空（虛線框「尚未選印」）：網站選印後會把那張加在清單最前面，
+ *                          先留好位置，選印後其他心電圖的位置與順序都不會往下移；選印後空位自動消失
  *                          所有清單另檢查雜訊（振幅過大或密集震盪的時間：0.4 秒以上扣 20、1 秒以上扣 40、2.5 秒以上扣 60），
  *                          Longest R-R 的最長 R-R 內或兩端有雜訊再扣 40（暫停可能是雜訊造成或心搏被雜訊蓋住）；
  *                          只看報告印出的白色 8 秒，含未儲存的標籤修改；
- *                          右側 Minimap 為所有燈號（左側深色條／「印」＝選印、★ 或金色圓點＝星號，藍框為畫面中的卡片），
- *                          左側為編號刻度；張數多時燈號維持可辨識的大小，Minimap 跟著清單捲動；點燈號跳到該張，
+ *                          右側 Minimap 為每列 3 格的格狀（寬度不變），每格顯示這張的數值：Min／Max HR、Max HR sinus 為清單 HR（卡片右上角的 HR），
+ *                          Longest R-R 為最長 R-R 的秒數（小數兩位，評分後才出現）；底色為燈號、白字（綠：滿分、黃：有扣分、紅：零分，評分中為淺底灰字），
+ *                          100 以上粗體，報告選印的那張加深色外框，金色圓點＝星號，畫面中看得到的卡片以藍框逐格標出；
+ *                          左側為編號刻度；張數多時 Minimap 跟著清單捲動；點格子跳到該張，
  *                          點空白處或拖曳可捲動，在 Minimap 上滾動滾輪即捲動清單；「返回分頁」或 Esc 回到原本的分頁，停在目前這張所在的頁。
  *                          捲動檢視的視窗高度固定為填滿瀏覽器視窗（下緣留 16 px），不隨原本分頁的高度，也不會超出視窗下方；縮放視窗時跟著調整
  *                          捲動檢視只有 Esc（返回分頁）一個按鍵，沒有其他快捷鍵；選印清單開著時 Esc 只關閉選印清單；
@@ -111,12 +114,20 @@
  *                          使用網站自己的標籤列與心電圖，標籤可照常點擊或用快捷鍵修改；綠色底為印出的 8 秒，只讀取畫面附近的卡片；
  *                          兩個按鈕互斥，再按一次還原；
  *                          切換過的顯示方式在重新整理（F5）或重開網頁前，之後開啟的捲動檢視都沿用；重新整理後回到顯示評分欄的樣式
+ *                          （沒有評分的清單另外記住，預設為「選印範圍」，見下方 VEB／SVEB 等清單）
+ *   沒有評分的清單（VEB／SVEB、Tachy／Brady／Pause、Event Tags、Specifics）  開啟捲動檢視時預設為「選印範圍」，按「還原心電圖」可關掉；
+ *                          關掉（或切換到「放大 ECG」）後，到重新整理（F5）或重開網頁前，之後開啟的這些清單都沿用
  *   VEB／SVEB 清單（Isolated、Couplet、Triplet、Bigeminy、Trigeminy、VT、SVE run、SVT）  同樣有「☰ 捲動檢視」，但不評分：
- *                          張數可達數千張，每頁 100 張、一欄連續排列，以上方頁碼列換頁；Minimap 為本頁各張（「印」＝有選印：綠色選印、橘色強制選印、藍色區段選印，
- *                          同時有兩種以上時左右分色；★＝星號），
+ *                          張數可達數千張，每頁 100 張、一欄連續排列，以上方頁碼列換頁；Minimap 為本頁各張（底色＝有選印：綠色選印、橘色強制選印、藍色區段選印，
+ *                          同時有兩種以上時左右分色；金色圓點＝星號），
  *                          頁數拉條、選印圓點、「選印 N 張」（選印清單）與「⚡ 快速選印」照常可用；點選印圓點會換到該頁並捲到該頁第一張選印；
  *                          「僅選印」只顯示有選印的心電圖（綠色、橘色強制、藍色選印），再按一次（顯示全部）或返回分頁即還原；選印紀錄不受影響；
  *                          僅選印中有新的選印（快速選印、加選、換一個等）時自動重新篩選並捲到第一張新的
+ *                          右側 Minimap 為每列 3 格的格狀（寬度不變，一頁 100 張不必捲動），VEB／SVEB Isolated 每格直接顯示該張事件心搏的 BPM
+ *                          （Couplet、Run 等其他子項目、Tachy／Brady／Pause、Event Tags、Specifics 沒有數字，只顯示選印顏色）
+ *                          （VEB 只看 V、SVEB 只看 S；V 紅字、S 藍字，100 以上粗體，選印的格子為選印顏色底、白字；「無」＝整張心電圖都沒有該種早搏），
+ *                          一眼看完本頁所有 BPM（與前一顆的 R-R 換算，同標籤列上方的數字，含未儲存的修改），點格子跳到該張；
+ *                          畫面中看得到的卡片在 Minimap 上以藍框逐格標出
  *                          選印的卡片（綠色、藍色；橘色強制選印除外）時間旁有「換一個」：依快速選印的規則換成另一張，換好後捲到換上的那張，
  *                          該張加黃框（出現時閃一下）並標「新選印」，Minimap 上黃框並標「新」；只標最近一次新增的選印
  *                          （換一個、快速選印、加選、點印表機圖示都算，同一次新增多張時一起標），再新增時原本的標示取消
@@ -125,10 +136,16 @@
  *                          按住時轉動滾輪也可捲動，捲到游標下的卡片同樣消除；按下後不會反白文字；
  *                          從已消除的卡片開始拖曳則為恢復；改成 PSVT／VT 的卡片不受影響；只點一下仍是網站原本的切換
  *                          只消除游標經過心電圖的卡片：拖曳中把游標移到心電圖左右兩側（例如右側空白處）再往下，經過的卡片會略過，移回心電圖上再繼續消除
+ *                          Shift＋左鍵區間：點一張（或拖曳）消除後，在後面任一張按 Shift＋左鍵，兩張之間（含兩端，依清單順序）全部一起消除；
+ *                          可跨頁（換頁後再按 Shift＋左鍵也算），恢復（Artifact 改回）也一樣；PSVT／VT 不受影響；完成後該張成為新的起點，可接著再按
+ *                          點一下、拖曳、Shift＋左鍵在捲動檢視的「放大 ECG」與「選印範圍」中也可用，消除的心電圖一樣反灰
  *   Event Tags（Manual）、Specifics 清單  同樣有「☰ 捲動檢視」（不評分、每頁 100 張），也有「僅選印」篩選；
  *                          Specifics 的「選印範圍」為以印出範圍為中心的 1 分鐘，分三行、每行 20 秒（格子維持正方形，每行上方為起訖時間），
  *                          淡綠色為報告印出的 24 秒（事件前 11 秒至後 13 秒），
- *                          最後一行下方為該張的 Note（與原本分頁同一個欄位，編輯模式下可直接修改、可選事件列表）；Event Tags 沒有「放大 ECG」與「選印範圍」
+ *                          最後一行下方為該張的 Note（與原本分頁同一個欄位，編輯模式下可直接修改、可選事件列表）
+ *                          Event Tags 沒有「放大 ECG」；「選印範圍」為選印區塊可選的整整 1 分鐘（標籤前 50 秒起），分三行、每行 20 秒，
+ *                          橘色框為目前選印的 8 秒（後 2 秒灰色，報告不印出）；滑鼠移到心電圖上出現淡藍色框，點一下即把選印區塊移過去
+ *                          （與 Event Tag 心電圖視窗相同：5 秒一格，不需編輯模式），不必逐張開心電圖視窗；最後一行下方為該張的 Note
  *   事件清單頁碼拉條       選印位置（綠色、橘色強制選印）下方的圓點可點擊跳頁，右側顯示選印張數
  *   V / S 事件清單          「⚡ 快速選印」依規則補足選印（時段分散、相隔 1 分鐘以上）；
  *                          按「選印 N 張」開啟選印清單：上方為心電圖視窗（可改標籤並 Save），
@@ -711,14 +728,25 @@
         guideFrame = null;
         if (!ENABLE_ALIGNMENT_GUIDE || isDisabledPage() || !guideMarker?.isConnected) { hideAlignmentGuide(); return; }
         const overWave = guideMarker.matches('div.ecgWave');
-        const wave = overWave ? guideMarker : guideMarker.nextElementSibling;
+        // 捲動檢視「放大 ECG」的心電圖放在裁切框（.rc-scroll-wide-clip）內：標籤列的下一個元素是裁切框，
+        // 波形比框高、往上移動後只露出框內的部分，紅線的上下範圍以框為準。
+        const next = overWave ? null : guideMarker.nextElementSibling;
+        const wave = overWave ? guideMarker
+            : next?.matches('.rc-scroll-wide-clip') ? next.querySelector('div.ecgWave') : next;
         if (!wave?.matches('div.ecgWave')) { hideAlignmentGuide(); return; }
+        const clip = wave.closest('.rc-scroll-wide-clip');
         // 部分頁面在開啟 Measure 前沒有 centerRect，改用 centerGroup 或波形 SVG 的範圍。
         const plot = overWave ? (wave.querySelector('.centerGroup .centerRect')
             || wave.querySelector('.centerGroup') || wave.querySelector('svg')) : null;
         if (overWave && !plot) { hideAlignmentGuide(); return; }
-        const markerBounds = (plot || guideMarker).getBoundingClientRect();
-        const waveBounds = (plot || wave).getBoundingClientRect();
+        let markerBounds = (plot || guideMarker).getBoundingClientRect();
+        let waveBounds = (plot || wave).getBoundingClientRect();
+        if (clip) {
+            const box = clip.getBoundingClientRect();
+            const top = Math.max(waveBounds.top, box.top), bottom = Math.min(waveBounds.bottom, box.bottom);
+            waveBounds = { left: waveBounds.left, right: waveBounds.right, top, bottom, height: Math.max(0, bottom - top) };
+            if (overWave) markerBounds = waveBounds;
+        }
         if (waveBounds.height <= 0 || guideMouseX < markerBounds.left || guideMouseX > markerBounds.right
             || guideMouseX < waveBounds.left || guideMouseX > waveBounds.right
             || (overWave && (guideMouseY < waveBounds.top || guideMouseY > waveBounds.bottom))) {
@@ -729,7 +757,7 @@
             ? window.devicePixelRatio : 1;
         const snap = value => Math.round(value * ratio) / ratio;
         // 同一區塊可能有主波形及下方概覽；向前尋找共用的標籤列。
-        let labelRow = overWave ? wave.previousElementSibling : guideMarker;
+        let labelRow = overWave ? (clip || wave).previousElementSibling : guideMarker;
         while (labelRow?.matches('div.ecgWave')) labelRow = labelRow.previousElementSibling;
         const labelBounds = labelRow?.matches('svg.ecgRMarker') ? labelRow.getBoundingClientRect() : null;
         const top = snap(labelBounds && labelBounds.height > 0 ? Math.min(labelBounds.top, markerBounds.top) : markerBounds.top);
@@ -2670,11 +2698,10 @@
 
     }, true);
 
-    // HR Min／HR Max／HR Max sinus 清單：每張心電圖上方加入排除按鈕。
-    // 點擊後移除排序在其後、起始時間相差 ±1 分鐘內的心電圖並重新分頁；只換掉清單的分頁資料，
-    // 不修改網站原本的清單資料，重新開啟清單或按「還原」即恢復。以容器與 ng 屬性辨識，不依賴語系文字。
+    // HR Min／HR Max／HR Max sinus 清單的排除（Max HR sinus 標題列的 AF 時段、高於 Max HR、含 V／S 開關）：
+    // 移除符合的心電圖並重新分頁；只換掉清單的分頁資料，不修改網站原本的清單資料，關閉開關或重新開啟清單即恢復。
+    // 以容器與 ng 屬性辨識，不依賴語系文字。
     const HR_LIST_TYPES = ['minHR', 'maxHR', 'maxSinus'];
-    const HR_EXCLUDE_SECONDS = 60;
     const HR_CARD_SELECTOR = '[ng-repeat^="currentData in af.eventDialog.currentData"]';
     function getHRListContext(element) {
         const dialog = element?.closest?.('#af-hr-dialog');
@@ -2710,12 +2737,11 @@
         });
         hrExclusion.pages = eventDialog.pageData;
     }
-    // 排除紀錄：依按下順序保存錨點心電圖的起始時間。網站把清單換回完整資料時（例如選印後）自動重新套用；
-    // 只有關閉清單、切換清單類型或按「還原」才清空。
-    const hrExclusion = { type: null, anchors: [], pages: null, focusTime: null };
+    // 排除狀態：pages 為腳本重新分頁後的分頁資料。網站把清單換回完整資料時（例如選印後）自動重新套用；
+    // 關閉清單或切換清單類型時清空。
+    const hrExclusion = { type: null, pages: null, focusTime: null };
     function resetHRExclusion() {
         hrExclusion.type = null;
-        hrExclusion.anchors = [];
         hrExclusion.pages = null;
         hrExclusion.focusTime = null;
     }
@@ -2860,18 +2886,8 @@
         return items.filter(value => !ectopicSet.has(toEventTime(value)));
     }
     function isHRFilterActive(context) {
-        return hrExclusion.anchors.length > 0 || getHRAFRanges(context).length > 0 || getHRAboveLimit(context) !== null
+        return getHRAFRanges(context).length > 0 || getHRAboveLimit(context) !== null
             || (getHREctopicSet(context)?.size || 0) > 0;
-    }
-    // 依序套用每個錨點：移除排序在錨點之後、起始時間相差 ±1 分鐘內的心電圖。
-    function filterHRItems(items, anchors) {
-        let kept = items;
-        for (const anchor of anchors) {
-            const position = kept.findIndex(value => toEventTime(value) === anchor);
-            if (position < 0) continue;
-            kept = kept.filter((value, index) => index <= position || Math.abs(toEventTime(value) - anchor) > HR_EXCLUDE_SECONDS);
-        }
-        return kept;
     }
     function getHRSourceItems(context) {
         const source = context.eventDialog[context.type];
@@ -2881,12 +2897,12 @@
         const page = eventDialog.pageData[(Number(eventDialog.pagination?.currentPage) || 1) - 1];
         return toEventTime(Array.isArray(page) ? page[0] : page);
     }
-    // 依序排除 AF 時段、高於 Max HR、含 V／S，最後套用 ±1 分錨點；保留各階段結果供標題列計數。
+    // 依序排除 AF 時段、高於 Max HR、含 V／S；保留各階段結果供標題列計數。
     function getHRFilteredItems(context, all) {
         const afKept = excludeAFItems(all, getHRAFRanges(context));
         const belowMax = excludeAboveHR(afKept, getHRAboveLimit(context), getHRValueMap(context.af));
         const sinus = excludeEctopicItems(belowMax, getHREctopicSet(context));
-        return { afKept, belowMax, sinus, kept: hrExclusion.anchors.length ? filterHRItems(sinus, hrExclusion.anchors) : sinus };
+        return { afKept, belowMax, sinus, kept: sinus };
     }
     function reapplyHRExclusion(context, focusTime) {
         const all = getHRSourceItems(context);
@@ -2895,23 +2911,6 @@
     }
     const hrStyle = document.createElement('style');
     hrStyle.textContent = `
-        .rc-hr-exclude { display:inline-flex; align-items:center; gap:4px; margin-left:10px; padding:0 10px 0 8px;
-            height:20px; border:1px solid #f0b4ae; border-radius:10px; background:#fff5f4; color:#c0392b;
-            font-family:inherit; font-weight:600; font-size:11px; line-height:18px; letter-spacing:.3px; cursor:pointer; vertical-align:middle;
-            box-shadow:0 1px 2px rgba(192,57,43,.12); transition:background .15s, color .15s, border-color .15s, box-shadow .15s; }
-        .rc-hr-exclude .rc-hr-icon { font-size:12px; line-height:1; }
-        .rc-hr-exclude:hover { background:#c0392b; border-color:#c0392b; color:#fff; box-shadow:0 2px 5px rgba(192,57,43,.3); }
-        .rc-hr-exclude:active { transform:translateY(1px); }
-        .rc-hr-exclude:focus-visible { outline:2px solid rgba(192,57,43,.45); outline-offset:1px; }
-        .rc-hr-exclude.is-done { background:#eef1f3; border-color:#cfd6db; color:#6b7780; box-shadow:none; }
-        .rc-hr-exclude.is-done .rc-hr-icon { color:#3c9a5f; }
-        .rc-hr-exclude.is-done:hover { background:#fff; border-color:#9aa5ad; color:#4a555d; box-shadow:0 1px 3px rgba(0,0,0,.15); }
-        .rc-hr-exclude.is-done:hover .rc-hr-icon { color:#c0392b; }
-        .rc-hr-restore { display:none; align-items:center; gap:6px; height:22px; padding:0 10px 0 4px; border:0;
-            border-radius:11px; background:rgba(255,255,255,.95); color:#4f6b1a; font-family:inherit; font-weight:600; font-size:12px; line-height:22px;
-            cursor:pointer; box-shadow:0 1px 3px rgba(0,0,0,.18); transition:background .15s, box-shadow .15s; }
-        .rc-hr-restore.is-visible { display:inline-flex; }
-        .rc-hr-restore:hover { background:#fff; box-shadow:0 2px 6px rgba(0,0,0,.25); }
         .rc-hr-af { display:none; align-items:center; gap:5px; height:22px; margin-right:6px; padding:0 4px 0 9px; border:1px solid #cfd6db;
             border-radius:11px; background:rgba(255,255,255,.95); color:#6b7780; font-family:inherit; font-weight:600; font-size:12px;
             line-height:20px; cursor:pointer; box-shadow:0 1px 3px rgba(0,0,0,.18); transition:background .15s, box-shadow .15s; }
@@ -2919,33 +2918,12 @@
         .rc-hr-af.is-visible { display:inline-flex; }
         .rc-hr-af.is-on { border-color:#f0b4ae; color:#c0392b; }
         .rc-hr-af:hover { background:#fff; box-shadow:0 2px 6px rgba(0,0,0,.25); }
-        .rc-hr-af .rc-hr-count, .rc-hr-restore .rc-hr-count { min-width:18px; height:16px; padding:0 5px; border-radius:8px; background:#c0392b;
+        .rc-hr-af .rc-hr-count { min-width:18px; height:16px; padding:0 5px; border-radius:8px; background:#c0392b;
             color:#fff; font-size:11px; line-height:16px; text-align:center; }
     `;
     document.head.appendChild(hrStyle);
     function getHRCardTime(card) {
         try { return toEventTime(window.angular.element(card).scope()?.currentData?.startTime); } catch (_) { return null; }
-    }
-    // 未排除時套用排除；已排除（反灰）時再按一次取消這張的排除，其他排除保持不變。
-    function toggleHRExclusion(card) {
-        const context = getHRListContext(card);
-        const time = getHRCardTime(card);
-        if (!context || time === null) return;
-        if (hrExclusion.type !== context.type) resetHRExclusion();
-        hrExclusion.type = context.type;
-        const index = hrExclusion.anchors.indexOf(time);
-        if (index >= 0) hrExclusion.anchors.splice(index, 1);
-        else hrExclusion.anchors.push(time);
-        reapplyHRExclusion(context, currentHRFocusTime(context.eventDialog));
-        decorateHRList();
-    }
-    function restoreHRItems(dialog) {
-        const context = getHRListContext(dialog);
-        if (!context) return;
-        const focusTime = currentHRFocusTime(context.eventDialog);
-        hrExclusion.anchors = [];
-        reapplyHRExclusion(context, focusTime);
-        decorateHRList();
     }
     function toggleHRAFExclusion(dialog) {
         const context = getHRListContext(dialog);
@@ -2972,16 +2950,6 @@
         if (hrEctopicExcludeOn && !ectopicCheck.running) ectopicStripCache.clear();
         reapplyHRExclusion(context, currentHRFocusTime(context.eventDialog));
         decorateHRList();
-    }
-    function setExcludeButtonState(button, done) {
-        if (button.classList.contains('is-done') === done && button.childElementCount) return;
-        button.classList.toggle('is-done', done);
-        button.innerHTML = done
-            ? '<span class="rc-hr-icon">✓</span>已排除 ±1 分'
-            : '<span class="rc-hr-icon">⊘</span>排除 ±1 分';
-        button.title = done ? '已移除排序在後、±1 分鐘內的心電圖；再按一次取消這張的排除'
-            : '移除排序在後、與此心電圖相差 ±1 分鐘內的心電圖';
-        button.setAttribute('aria-pressed', String(done));
     }
     function isHRDialogShown(dialog) {
         return !!dialog?.isConnected && dialog.getClientRects().length > 0;
@@ -3032,7 +3000,6 @@
             }
             hrExclusion.focusTime = currentHRFocusTime(eventDialog);
         }
-        const anchors = new Set(hrExclusion.anchors);
         // 網站卡片的「HR:」依清單位置讀取（maxMinAvgHR.*[indexAdjust + $index]），排除後位置對不上；
         // 清單由腳本重新分頁時，改依心電圖時間顯示正確的 HR，並隱藏網站的數值。
         const filteredPages = !!hrExclusion.pages && eventDialog.pageData === hrExclusion.pages;
@@ -3057,24 +3024,10 @@
                 fixedHR?.remove();
                 if (siteHR?.style.display) siteHR.style.display = '';
             }
-            let button = header.querySelector('.rc-hr-exclude');
-            if (!button) {
-                button = document.createElement('button');
-                button.type = 'button';
-                button.className = 'rc-hr-exclude';
-                button.addEventListener('click', event => {
-                    event.preventDefault(); event.stopPropagation();
-                    toggleHRExclusion(card);
-                });
-                header.appendChild(button);
-            }
-            // ng-repeat 以 $index 追蹤，換頁時卡片節點會沿用，因此每次依目前資料更新狀態。
-            setExcludeButtonState(button, anchors.has(getHRCardTime(card)));
         }
-        // 標題列：AF 時段排除開關（僅 Max HR sinus）、±1 分排除數量與還原按鈕。
+        // 標題列：AF 時段、高於 Max HR、含 V／S 排除開關（僅 Max HR sinus）。
         const all = getHRSourceItems(context) || [];
-        const { afKept, belowMax, sinus, kept } = getHRFilteredItems(context, all);
-        const excluded = hrExclusion.anchors.length ? Math.max(0, sinus.length - kept.length) : 0;
+        const { afKept, belowMax, sinus } = getHRFilteredItems(context, all);
         const toolbar = dialog.querySelector('.data-tool-blk .float-left');
         let afToggle = dialog.querySelector('.rc-hr-af:not(.rc-hr-above-max):not(.rc-hr-ectopic)');
         if (!afToggle && toolbar) {
@@ -3151,25 +3104,6 @@
             ectopicToggle.setAttribute('aria-pressed', String(on));
             ectopicToggle.classList.toggle('is-on', on);
             ectopicToggle.classList.toggle('is-visible', visible);
-        }
-        let restore = dialog.querySelector('.rc-hr-restore');
-        if (!restore && toolbar) {
-            restore = document.createElement('button');
-            restore.type = 'button';
-            restore.className = 'rc-hr-restore';
-            restore.title = '恢復完整清單';
-            restore.innerHTML = '<span class="rc-hr-count"></span>還原';
-            restore.addEventListener('click', event => {
-                event.preventDefault(); event.stopPropagation();
-                restoreHRItems(dialog);
-            });
-            toolbar.appendChild(restore);
-        }
-        if (restore) {
-            const count = restore.querySelector('.rc-hr-count');
-            const label = `已排除 ${excluded}`;
-            if (count.textContent !== label) count.textContent = label;
-            restore.classList.toggle('is-visible', excluded > 0);
         }
     }
     let hrListPending = false;
@@ -5851,12 +5785,13 @@
     // 卡片仍是網站自己畫的，心電圖維持原本的寬高（格線為正方形，是判讀依據，不可拉寬），標籤編輯、選印與星號勾選框都與原本相同；
     // 標題列加上燈號與分數，右側多出的空間放評分欄（各條件的通過／扣分明細）；
     // 每張依 SCROLL_CRITERIA 打分數（綠：滿分、黃：有扣分、紅：零分），右側 Minimap 列出所有燈號，點一下跳到該張。
-    // 清單內容取自目前的分頁資料（eventDialog.pageData），「排除 ±1 分」等排除後的結果也一併反映。
+    // 清單內容取自目前的分頁資料（eventDialog.pageData），「排除 AF 時段」等排除後的結果也一併反映。
     const SCROLL_EVENT_PER_PAGE = 100; // VEB／SVEB 清單捲動檢視的每頁張數
     const SCROLL_VIEW_TYPES = {
         minHR: { name: 'Min HR', before: 0, after: 10, white: [0, 8], printed: af => af.record?.minAvgHR?.[0] },
         maxHR: { name: 'Max HR', before: 0, after: 10, white: [0, 8], printed: af => af.record?.maxAvgHR?.[0] },
-        maxSinus: { name: 'Max HR sinus', before: 0, after: 10, white: [0, 8], printed: af => af.record?.maxSinusAvgHR?.[0] },
+        // blankFirst：還沒有選印時第一個位置留空（網站選印後會把選印的那張加在清單最前面，見 updateScrollBlank）。
+        maxSinus: { name: 'Max HR sinus', before: 0, after: 10, white: [0, 8], printed: af => af.record?.maxSinusAvgHR?.[0], blankFirst: true },
         // Longest R-R：心電圖為事件前 4 秒至後 6 秒，頭尾各 1 秒為灰色（報告印出中間 8 秒）。
         rr: { name: 'Longest R-R', before: 4, after: 6, white: [1, 9], printed: af => af.record?.longestRR?.[0] },
         // VEB／SVEB 清單（af-event-dialog）：只提供捲動檢視，不評分（score: false）。
@@ -5871,11 +5806,12 @@
             ['tachy', 'Tachycardia'], ['brady', 'Bradycardia'], ['pause', 'Pause'], ['pause23', 'Pause 2–3 s'],
             ['pause34', 'Pause 3–4 s'], ['pause45', 'Pause 4–5 s'], ['pause5', 'Pause ≥5 s'],
             // Event Tags（Manual）、Specifics：同樣不評分，也有「僅選印」篩選。
-            // Event Tags 的卡片以 ECG（非 ecgData）畫心電圖、時間為 dataTime／tagTime，沒有「放大 ECG」與「選印範圍」（modes: false）。
+            // Event Tags 的卡片以 ECG（非 ecgData）畫心電圖、時間為 dataTime／tagTime，沒有「放大 ECG」（modes: 'context'）；
+            // 「選印範圍」為選印區塊可選的整整 1 分鐘，點一下即移動選印區塊（見 SCROLL_TAG_CONTEXT）。
             ['tags', 'Event Tags'], ['specifics', 'Specifics'],
         ].map(([type, name]) => [type, { name, score: false, perPage: SCROLL_EVENT_PER_PAGE,
             // VEB／SVEB 清單另有「僅選印」篩選（Tachy／Brady／Pause 沒有）。
-            printFilter: !/^(tachy|brady|pause)/.test(type), modes: type !== 'tags' }])),
+            printFilter: !/^(tachy|brady|pause)/.test(type), modes: type === 'tags' ? 'context' : true }])),
     };
     const SCROLL_DIALOG_IDS = ['af-hr-dialog', 'af-rr-dialog', 'af-event-dialog'];
     const SCROLL_ALL_PER_PAGE = 100000; // 捲動檢視時的每頁張數（全部放在同一頁）
@@ -5886,6 +5822,11 @@
     const SCROLL_MAP_WIDTH = 88; // 右側 Minimap 面板寬度
     const SCROLL_MAP_CELL_MAX = 22; // Minimap 每個燈號（含間距）最高的像素
     const SCROLL_MAP_CELL_MIN = 8; // 最低的像素（燈號 6px＋間距 2px）；放不下時 Minimap 跟著清單捲動
+    // 所有清單的 Minimap 都是格狀（view.bpmMap），每格顯示這張的 BPM（見 scrollMapValue）。
+    const SCROLL_MAP_BPM_COLS = 3; // Minimap 每列的格數（面板寬度不變；一頁 100 張為 34 列）
+    const SCROLL_MAP_BPM_CELL_MIN = 15; // Minimap 每列最低的像素（放得下數字）
+    const SCROLL_MAP_BPM_PAD = 6; // 格狀 Minimap 上下留白（px）
+    const SCROLL_MAP_BPM_GUTTER = 14; // 左側編號刻度的寬度（較窄，讓格子放得下 3 位數）
     const SCROLL_MAP_GUTTER = 22; // 左側編號刻度的寬度
     const SCROLL_MAP_TICK_STEPS = [5, 10, 20, 50, 100]; // 刻度間隔的候選（張），取標示間距至少 28px 的最小者
     const SCROLL_EVEN_STEPS = [[0.15, 0], [0.3, 20], [0.5, 40]]; // RR 與中位數最多相差的比例上限 → 扣分；超過最後一級扣 60
@@ -6152,7 +6093,9 @@
                 return { id: criterion.id, name: criterion.name, penalty: Math.max(0, Number(outcome.penalty) || 0), note: outcome.note || '' };
             });
         const score = Math.max(0, 100 - results.reduce((sum, result) => sum + result.penalty, 0));
-        return { score, results, light: score >= 100 ? 'green' : score > 0 ? 'yellow' : 'red', avgBPM, listedHR };
+        // longest：Longest R-R 的最長 R-R（Minimap 顯示秒數，見 scrollMapValue）。
+        const longest = type === 'rr' ? longestInterval(all, config.before) : null;
+        return { score, results, light: score >= 100 ? 'green' : score > 0 ? 'yellow' : 'red', avgBPM, listedHR, longest };
     }
 
     const scrollStyle = document.createElement('style');
@@ -6250,7 +6193,17 @@
         .rc-scroll-wide-clip { position:relative; overflow:hidden; }
         .rc-scroll-wide-inner { position:relative; }
         .rc-scroll-ctx-print { position:absolute; background:rgba(173,209,73,.08); pointer-events:none; z-index:3; }
+        /* Event Tags 選印範圍：目前的選印（橘色 8 秒、後 2 秒灰色）、滑鼠位置的區塊（淡藍色）；不攔截滑鼠，點擊由遮罩處理 */
+        .rc-scroll-tagwin { position:absolute; pointer-events:none; z-index:3; box-sizing:border-box; overflow:hidden; white-space:nowrap;
+            padding:1px 4px; color:#2c6aa0; font:600 11px Arial,"Microsoft JhengHei",sans-serif; }
+        .rc-scroll-tagwin.is-current { background:rgba(255,152,0,.12); border:1px solid rgba(216,143,63,.7); }
+        .rc-scroll-tagwin.is-cut { background:rgba(0,0,0,.08); }
+        .rc-scroll-tagwin.is-hover { background:rgba(33,150,243,.10); border:1px dashed rgba(33,150,243,.8); }
+        .ngdialog.rc-scroll-mode .rc-scroll-ctx.is-tag .rc-scroll-ctx-cover { cursor:pointer; }
         .rc-scroll-ctx-cover { position:absolute; left:0; right:0; z-index:4; }
+        /* 網站的反灰樣式只套用在 .ecg-graphy-blk 內，放大 ECG／選印範圍的心電圖另外加上 */
+        .rc-scroll-ctx-cover.transfer-type { background-color:rgb(135,135,135); opacity:.5; }
+        .rc-scroll-ctx-cover.cursor-pointer { cursor:pointer; }
         .rc-scroll-ctx-time { height:18px; padding:0 2px; color:#333; font-size:12px; line-height:18px; }
         .rc-scroll-ctx-note { margin-top:2px; }
         /* 選印的卡片標題列上的「換一個」（與快速選印相同的規則換成另一張） */
@@ -6260,6 +6213,10 @@
         .rc-scroll-swap:disabled { cursor:progress; opacity:.75; }
         .rc-scroll-swap[hidden] { display:none; }
         /* 最近一次新增的選印：卡片黃框、出現時閃一下，時間旁「新選印」；Minimap 黃框並標「新」 */
+        /* 尚未選印時的第一個空位（Max HR sinus）：高度與卡片相同 */
+        .rc-scroll-blank { display:flex; align-items:center; justify-content:center; box-sizing:border-box; border:2px dashed #c9d3b4;
+            border-radius:6px; background:#fafbf7; color:#7d8873; font-size:13px; line-height:1.5; text-align:center; overflow:hidden; }
+        .rc-scroll-blank b { color:#4f6b1a; }
         .ngdialog.rc-scroll-mode .content-blk > .ecg-blk.rc-scroll-new { box-shadow:0 0 0 3px #f0b400; animation:rc-scroll-new-flash 1.2s ease-in-out 2; }
         @keyframes rc-scroll-new-flash { 50% { box-shadow:0 0 0 6px rgba(240,180,0,.45); background:rgba(255,236,170,.45); } }
         .rc-scroll-newbadge { margin:0 4px; padding:0 7px; border-radius:9px; background:#f0b400; color:#fff; font-size:11px; font-weight:700;
@@ -6287,6 +6244,37 @@
             border-radius:50%; background:#ffe066; box-shadow:0 0 0 1px rgba(0,0,0,.35); }
         .rc-scroll-map-cell.is-active { left:${SCROLL_MAP_GUTTER - 3}px; right:1px; outline:2px solid #1a3fb8; outline-offset:0; z-index:1; }
         .rc-scroll-map-cell:hover { filter:brightness(1.15); }
+        /* VEB／SVEB Isolated：Minimap 寬度不變、格狀排列（每列 3 格），每格顯示事件心搏的 BPM（V 紅字、S 藍字；選印為底色，文字改白色）；
+           左側刻度較窄（SCROLL_MAP_BPM_GUTTER） */
+        .rc-scroll-panel.is-bpm .rc-scroll-map-tick { width:${SCROLL_MAP_BPM_GUTTER - 3}px; }
+        .rc-scroll-panel.is-bpm .rc-scroll-map-view { left:${SCROLL_MAP_BPM_GUTTER - 3}px; }
+        .rc-scroll-panel.is-bpm .rc-scroll-map-cell { right:auto; justify-content:center; padding:0; background:#f7f8f4;
+            box-shadow:inset 0 0 0 1px #d3d9c6; color:#3d4636; font-size:10px; font-weight:400; letter-spacing:-.2px; }
+        /* 秒數（Longest R-R，例如 2.53）有四個字元：字縮小、字距收緊，才放得進格子 */
+        .rc-scroll-panel.is-bpm .rc-scroll-map-cell.is-narrow { font-size:9px; letter-spacing:-.6px; }
+        /* BPM ≥ 100 才粗體 */
+        .rc-scroll-panel.is-bpm .rc-scroll-map-cell.is-fast { font-weight:700; }
+        .rc-scroll-panel.is-bpm .rc-scroll-map-cell.is-V { color:#c0392b; }
+        .rc-scroll-panel.is-bpm .rc-scroll-map-cell.is-S { color:#2f6fc0; }
+        .rc-scroll-panel.is-bpm .rc-scroll-map-cell.is-none { color:#a3ab98; font-weight:400; }
+        /* 評分的清單（Min／Max HR、Max HR sinus、Longest R-R）：燈號為底色、白字（綠：滿分、黃：有扣分、紅：零分）；評分中為淺底灰字 */
+        .rc-scroll-panel.is-bpm .rc-scroll-map-cell.is-green { background:#3c9a5f; color:#fff; box-shadow:none; }
+        .rc-scroll-panel.is-bpm .rc-scroll-map-cell.is-yellow { background:#e0a526; color:#fff; box-shadow:none; }
+        .rc-scroll-panel.is-bpm .rc-scroll-map-cell.is-red { background:#c0392b; color:#fff; box-shadow:none; }
+        .rc-scroll-panel.is-bpm:not(.is-plain) .rc-scroll-map-cell:not(.is-green):not(.is-yellow):not(.is-red) { color:#a3ab98; }
+        /* 報告選印的那張：燈號底色上加深色外框 */
+        .rc-scroll-panel.is-bpm:not(.is-plain) .rc-scroll-map-cell.is-printed { box-shadow:inset 0 0 0 2px #1f3d05; }
+        .rc-scroll-panel.is-bpm .rc-scroll-map-cell.is-printed { color:#fff; box-shadow:none; }
+        .rc-scroll-panel.is-bpm .rc-scroll-map-cell.is-new { box-shadow:inset 0 0 0 2px #f0b400; }
+        .rc-scroll-panel.is-bpm .rc-scroll-map-cell.is-active { right:auto; outline:2px solid #1a3fb8; }
+        /* 畫面中看得到的卡片（取代整列的藍框） */
+        .rc-scroll-panel.is-bpm .rc-scroll-map-cell[data-seen] { box-shadow:inset 0 0 0 2px rgba(26,63,184,.6); }
+        .rc-scroll-panel.is-bpm.is-plain .rc-scroll-map-cell[data-seen],
+        .rc-scroll-panel.is-bpm .rc-scroll-map-cell[data-seen]:not(.is-green):not(.is-yellow):not(.is-red) { background-color:#e3e9f8; }
+        /* 燈號底色上的藍框改為白色內框＋深藍外框，才看得出來 */
+        .rc-scroll-panel.is-bpm:not(.is-plain) .rc-scroll-map-cell[data-seen]:is(.is-green, .is-yellow, .is-red) {
+            box-shadow:inset 0 0 0 1px #fff, 0 0 0 1px #1a3fb8; }
+        .rc-scroll-panel.is-bpm .rc-scroll-map-cell.is-small.is-starred::after { top:1px; right:1px; margin-top:0; width:3px; height:3px; }
         .rc-scroll-map-view { position:absolute; left:${SCROLL_MAP_GUTTER - 4}px; right:0; z-index:2; box-sizing:border-box;
             border:1px solid rgba(26,63,184,.6); border-radius:4px; background:rgba(26,63,184,.10); pointer-events:none; }
     `;
@@ -6366,7 +6354,7 @@
         try { return window.angular.element(card).scope()?.currentData || null; } catch (_) { return null; }
     }
     // 換頁：分頁資料 pages、目前頁碼 page，交給網站的 pageChanged 重新建立卡片並讀取心電圖。
-    // 「排除 ±1 分」等排除中的清單（hrExclusion.pages）一併換成新的分頁，避免被當成網站換回完整清單而重新套用。
+    // 「排除 AF 時段」等排除中的清單（hrExclusion.pages）一併換成新的分頁，避免被當成網站換回完整清單而重新套用。
     // 先清空卡片再換頁：網站以 $index 沿用卡片，灰色遮罩（ecgMask）只在卡片建立時依寬度畫一次，沿用的卡片會留著舊寬度。
     // keepCards：卡片寬度不變時（捲動檢視中重新合併成一頁）沿用卡片，只換資料；
     // 數百張卡片全部重建會讓畫面卡住約 1～2 秒（例如每次選印後網站重新分頁）。
@@ -6404,6 +6392,8 @@
         const startPage = Math.floor(absolute / scrollPer) + 1;
         const view = { ctx, saved: { perPage }, entries: new Map(), active: absolute - (startPage - 1) * scrollPer,
             scored: ctx.config.score !== false, perPage: scrollPer, page: startPage,
+            // bpmMap：Minimap 為格狀、每格顯示這張的 BPM（見 scrollMapValue、layoutScrollMap）；所有清單都是。
+            bpmMap: true, ectopicMods: scrollModSignature(ctx.af), hrValues: null,
             panel: null, map: null, mapView: null, cells: [], count: 0, modSignature: scrollModSignature(ctx.af), timer: null, loadJob: null,
             modItems: (Array.isArray(ctx.af.ecgAnno?.modifiedData) ? ctx.af.ecgAnno.modifiedData : []).map(item => JSON.stringify(item)) };
         scrollView = view;
@@ -6419,7 +6409,7 @@
         fitScrollHeight(view);
         setScrollPages(ctx, splitScrollPages(flat, scrollPer), scrollPer, startPage);
         const panel = view.panel = document.createElement('div');
-        panel.className = 'rc-scroll-panel' + (view.scored ? '' : ' is-plain');
+        panel.className = 'rc-scroll-panel' + (view.scored ? '' : ' is-plain') + (view.bpmMap ? ' is-bpm' : '');
         panel.innerHTML = '<div class="rc-scroll-counts"></div>'
             + '<button type="button" class="rc-scroll-next" title="跳到下一張綠燈">▼ 綠燈</button>'
             + '<div class="rc-scroll-tools"><button type="button" class="rc-scroll-top" title="回到這頁第一張">▲ 頂端</button>'
@@ -6436,10 +6426,13 @@
         printOnly.hidden = !ctx.config.printFilter;
         printOnly.title = '只顯示選印的心電圖（綠色選印、橘色強制選印、藍色選印），再按一次顯示全部';
         printOnly.addEventListener('click', () => toggleScrollPrintFilter(view));
-        const modes = ctx.config.modes !== false;
-        panel.querySelector('.rc-scroll-zoom').hidden = !modes;
-        panel.querySelector('.rc-scroll-range').hidden = !modes;
-        setScrollMode(view, modes ? lastScrollMode : '');
+        // modes：true 兩種顯示方式都有、'context' 只有「選印範圍」（Event Tags）、false 都沒有。
+        const modes = ctx.config.modes ?? true;
+        const allowed = modes === true ? ['zoom', 'context'] : modes ? [modes] : [];
+        panel.querySelector('.rc-scroll-zoom').hidden = !allowed.includes('zoom');
+        panel.querySelector('.rc-scroll-range').hidden = !allowed.includes('context');
+        const remembered = view.scored ? lastScrollMode : lastPlainScrollMode;
+        setScrollMode(view, allowed.includes(remembered) ? remembered : '');
         panel.querySelector('.rc-scroll-exit').addEventListener('click', () => closeScrollView());
         installScrollMapDrag(view);
         ctx.root.appendChild(panel);
@@ -6480,6 +6473,11 @@
         // 沿用卡片（選印時不重新處理心電圖）只用於 HR／R-R 清單：VEB／SVEB 清單網站讀取心電圖與判斷選印的方式不同，
         // 而且每頁只有 SCROLL_EVENT_PER_PAGE 張，交給網站處理。
         if (view.scored) installScrollReuse(view);
+        // 第一個空位：網站加入或移除卡片時立即更新（不等下一次 tickScrollView），畫面不會先跳動一下。
+        if (ctx.config.blankFirst) {
+            view.blankObserver = new MutationObserver(() => updateScrollBlank(view));
+            view.blankObserver.observe(content, { childList: true });
+        }
         view.timer = setInterval(() => tickScrollView(view), 600);
         tickScrollView(view);
         requestAnimationFrame(() => scrollToCard(view, view.active, 'auto'));
@@ -6549,6 +6547,8 @@
         for (const restore of view.unwrap || []) restore();
         view.mapObserver?.disconnect();
         view.liveObserver?.disconnect();
+        view.blankObserver?.disconnect();
+        view.blank?.remove();
         resumeAllScrollCards(view);
         const { ctx } = view;
         view.content.removeEventListener('scroll', view.onScroll);
@@ -6622,7 +6622,11 @@
             noteSavedScrollMods(view, ctx.af.ecgAnno?.modifiedData);
             for (const entry of view.entries.values()) if (entry.status === 'ready') entry.result = scoreScrollItem(view, entry);
         }
+        if (view.bpmMap) view.ectopicMods = signature;
+        // Min／Max HR、Max HR sinus：Minimap 顯示網站清單的平均 HR（卡片右上角的 HR），每次 tick 重讀一次。
+        view.hrValues = HR_VALUE_LISTS[ctx.type] ? getHRValueMap(ctx.af, ctx.type) : null;
         const cards = getScrollCards(view);
+        updateScrollBlank(view, cards);
         if (cards.length !== view.count) {
             view.count = cards.length;
             view.active = Math.min(view.active, Math.max(0, cards.length - 1));
@@ -6687,16 +6691,20 @@
         if (Math.abs(height - box.height) > 1) content.style.height = `${height}px`;
     }
     // 顯示方式（view.mode）：'' 一般（顯示評分欄）、'zoom' 放大 ECG、'context' 選印範圍；兩個按鈕互斥，再按一次回到一般。
-    // 切換過的顯示方式保留到重新整理頁面（之後開啟的捲動檢視沿用，換清單、換報告也一樣），重新整理後回到一般。
+    // 切換過的顯示方式保留到重新整理頁面（之後開啟的捲動檢視沿用，換清單、換報告也一樣），重新整理後回到預設。
+    // 有評分的清單（Min／Max HR、Max HR sinus、Longest R-R）與沒有評分的清單（VEB／SVEB、Tachy／Brady／Pause、Event Tags、Specifics）各自記住：
+    // 有評分的預設為一般（顯示評分欄）；沒有評分的預設為「選印範圍」，關掉後到重新整理前都維持關閉。
     // 放大 ECG：隱藏評分欄，心電圖拉寬到填滿卡片、高度不變、格子正方形（見 updateScrollZoom）。
     // 選印範圍：隱藏評分欄與網站的 10 秒心電圖，改顯示報告下方 30 秒縮圖的範圍（與選印清單的 👁 相同：印出的 8 秒前 11 秒起），
     // 以網站的元件畫成一列（可編輯標籤）；綠色底為印出的 8 秒。資料只讀取畫面附近的卡片。
-    let lastScrollMode = ''; // 上次切換的顯示方式：之後開啟的捲動檢視沿用，重新整理頁面後回到一般
+    let lastScrollMode = ''; // 有評分的清單上次切換的顯示方式：之後開啟的捲動檢視沿用，重新整理頁面後回到一般
+    let lastPlainScrollMode = 'context'; // 沒有評分的清單上次切換的顯示方式（預設「選印範圍」），重新整理頁面後回到預設
     const SCROLL_MODE_BUTTONS = {
         zoom: { selector: '.rc-scroll-zoom', off: '放大 ECG', on: '還原大小',
             offTitle: '隱藏評分欄，心電圖拉寬到填滿卡片，高度不變、格子維持正方形（波形跟著變高）', onTitle: '還原心電圖並顯示評分欄' },
         context: { selector: '.rc-scroll-range', off: '選印範圍', on: '還原心電圖',
-            offTitle: '每張改顯示報告下方 30 秒縮圖的範圍（原比例，綠色為印出的 8 秒）；Specifics 為 1 分鐘分三行（綠色為印出的 24 秒），最後一行下方為 Note', onTitle: '回到原本的心電圖並顯示評分欄' },
+            offTitle: '每張改顯示報告下方 30 秒縮圖的範圍（原比例，綠色為印出的 8 秒）；Specifics 為 1 分鐘分三行（綠色為印出的 24 秒），最後一行下方為 Note；'
+                + 'Event Tags 為選印區塊可選的 1 分鐘分三行（橘色為選印的 8 秒），點一下即移動選印區塊', onTitle: '回到原本的心電圖並顯示評分欄' },
     };
     function setScrollMode(view, mode) {
         view.mode = mode || '';
@@ -6720,7 +6728,7 @@
         let anchor = getScrollCards(view).findIndex(card => card.offsetTop + card.offsetHeight > content.scrollTop + 4);
         if (anchor < 0) anchor = view.active;
         setScrollMode(view, view.mode === mode ? '' : mode);
-        lastScrollMode = view.mode;
+        if (view.scored) lastScrollMode = view.mode; else lastPlainScrollMode = view.mode;
         requestAnimationFrame(() => {
             scrollToCard(view, anchor, 'auto');
             updateScrollMapView(view);
@@ -6759,11 +6767,17 @@
             const keep = [...element.classList].filter(cls => /^margin-/.test(cls));
             html += `<${tag} ${attrs.join(' ')}${keep.length ? ` class="${keep.join(' ')}"` : ''}></${tag}>`;
         }
+        html += `${scrollSiteCoverHTML(card)}</div>`;
+        return heightExpr && widthExpr ? { html, heightExpr, widthExpr } : null;
+    }
+    // 複製網站卡片 graphy-cover 的點擊與樣式（Tachy／Brady／Pause：點一下 eventOperationControl 消除，消除後 transfer-type 反灰），
+    // 讓「放大 ECG」與「選印範圍」的心電圖也能點一下／拖曳 invert；加上 graphy-cover class 讓拖曳快速消除、Shift＋左鍵區間也認得。
+    // 網站卡片沒有 graphy-cover 時回傳只遮住心電圖的遮罩。
+    function scrollSiteCoverHTML(card) {
         const siteCover = card.querySelector('.ecg-graphy-blk > .graphy-cover');
         const coverAttrs = siteCover ? [...siteCover.attributes].filter(attr => /^ng-(click|class)$/.test(attr.name))
-            .map(attr => `${attr.name}="${escapeAttr(attr.value)}"`).join(' ') : '';
-        html += `<div class="rc-scroll-ctx-cover${siteCover ? ' graphy-cover' : ''}" ng-show="!af.ecgEnlargedChart.chartSwitch" ${coverAttrs}></div></div>`;
-        return heightExpr && widthExpr ? { html, heightExpr, widthExpr } : null;
+            .map(attr => ` ${attr.name}="${escapeAttr(attr.value)}"`).join('') : '';
+        return `<div class="rc-scroll-ctx-cover${siteCover ? ' graphy-cover' : ''}" ng-show="!af.ecgEnlargedChart.chartSwitch"${coverAttrs}></div>`;
     }
     function updateScrollZoom(view) {
         if (scrollView !== view) return;
@@ -6858,13 +6872,20 @@
     const SCROLL_CONTEXT_TIME_HEIGHT = 18; // 每行上方起訖時間的高度
     // 選印範圍的形狀（每張卡片相同）：seconds 為總秒數、rows 為行數；
     // note：最後一行下方顯示 Note；times：每行上方標起訖時間；highlight：以淡綠色標出印出的範圍。
+    // tag：Event Tags，以橘色標出目前的選印區塊、滑鼠位置的區塊為淡藍色，點一下即移動（見 drawScrollTagWindows）。
     function scrollContextShape(view) {
+        if (view.ctx.type === 'tags') return { seconds: SCROLL_TAG_CONTEXT, rows: SPECIFIC_CONTEXT_ROWS, note: 'tag', times: true, highlight: false, tag: true };
         return view.ctx.type === 'specifics'
-            ? { seconds: SPECIFIC_CONTEXT_SECONDS, rows: SPECIFIC_CONTEXT_ROWS, note: true, times: true, highlight: true }
+            ? { seconds: SPECIFIC_CONTEXT_SECONDS, rows: SPECIFIC_CONTEXT_ROWS, note: 'specific', times: true, highlight: true }
             : { seconds: PRINT_CONTEXT_SECONDS, rows: 1, note: false, times: false, highlight: true };
     }
     // 這張的選印範圍：start 為讀取的起點、print 為印出的 [起, 迄]（時間）。
     function scrollContextRange(view, time) {
+        // Event Tags：選印區塊的起點可在標籤前 50 秒至標籤時間（10 秒一塊），全部可選的範圍正好 1 分鐘，從最早的起點開始顯示。
+        if (view.ctx.type === 'tags') {
+            const limits = getTagPrintWindow(view.ctx.af, time);
+            return { start: limits.min, print: [limits.start, limits.start + TAG_PRINT_SHOWN], limits };
+        }
         if (view.ctx.type === 'specifics') {
             const print = [time + SPECIFIC_PRINT_RANGE[0], time + SPECIFIC_PRINT_RANGE[1]];
             const pad = (SPECIFIC_CONTEXT_SECONDS - (print[1] - print[0])) / 2;
@@ -6916,9 +6937,11 @@
         + ' channel-switch="af.record.channelSwitch"></ecg-wave>'
         // 與網站卡片的 graphy-cover 相同：蓋住心電圖，滑鼠移過不會出現量測線；開啟 Measure 時才移開。
         + '<div class="rc-scroll-ctx-cover" ng-show="!af.ecgEnlargedChart.chartSwitch"></div></div>';
+    const SCROLL_CONTEXT_COVER = '<div class="rc-scroll-ctx-cover" ng-show="!af.ecgEnlargedChart.chartSwitch"></div>';
     function clearScrollContextBox(box) {
         box.rcScope?.$destroy();
         box.rcScope = null;
+        box.rcRows = null;
         box.textContent = '';
         delete box.dataset.key;
     }
@@ -6971,7 +6994,11 @@
             if (entry.status !== 'ready') return;
             // Note 由網站綁定自行更新，不列入：輸入時若重畫會失去焦點。
             const key = `${time}|${width}|${entry.version}`;
-            if (box.dataset.key === key) return;
+            if (box.dataset.key === key) {
+                // Event Tags：選印區塊可能在別處改過（心電圖視窗、◀ ▶），重畫橘色框（內容相同時不動）。
+                if (box.rcRows && view.ctx.type === 'tags') drawScrollTagWindows(view, box);
+                return;
+            }
             renderScrollContext(view, card, box, entry.data, time, width, size);
             box.dataset.key = key;
             delete box.dataset.state;
@@ -7057,7 +7084,9 @@
                 label.textContent = `${formatContextRowTime(view, rowFrom)} - ${formatContextRowTime(view, rowFrom + Math.round(seconds))}`;
                 box.appendChild(label);
             }
-            const element = $compile(SCROLL_CONTEXT_TEMPLATE)(rowScope)[0];
+            // Event Tags 的遮罩用來點選選印區塊，不接網站的點擊；其他清單沿用網站卡片的遮罩（Tachy／Brady／Pause 可 invert）。
+            const template = shape.tag ? SCROLL_CONTEXT_TEMPLATE : SCROLL_CONTEXT_TEMPLATE.replace(SCROLL_CONTEXT_COVER, scrollSiteCoverHTML(card));
+            const element = $compile(template)(rowScope)[0];
             box.appendChild(element);
             // 印出範圍（淡綠色）：疊在網站的心電圖上，不攔截滑鼠；遮罩（rc-scroll-ctx-cover）與心電圖同高。
             // 不標事件時間：清單的事件時間只到整秒，事件的心搏實際落在其後約 1 秒內，標出來反而容易誤會。
@@ -7071,11 +7100,16 @@
                 overlay.style.width = `${Math.min(stripWidth, (printTo - rowFrom) * pxPerSec) - (printFrom - rowFrom) * pxPerSec}px`;
                 element.appendChild(overlay);
             }
-            elements.push({ element, overlay });
+            elements.push({ element, overlay, rowFrom, seconds, stripWidth });
         }
         // 最後一行下方：網站同一份 Note 欄（以卡片的 scope 建立，編輯模式下可修改，與原本分頁相同）。
-        if (shape.note) box.appendChild($compile(SCROLL_SPECIFIC_NOTE_TEMPLATE)(scope)[0]);
+        if (shape.note) box.appendChild($compile(shape.note === 'tag' ? SCROLL_TAG_NOTE_TEMPLATE : SCROLL_SPECIFIC_NOTE_TEMPLATE)(scope)[0]);
         scope.$digest();
+        box.rcRows = elements;
+        box.rcTime = eventTime;
+        box.rcWindowEnd = start + shape.seconds;
+        box.classList.toggle('is-tag', !!shape.tag);
+        if (shape.tag) installScrollTagPick(view, box);
         requestAnimationFrame(() => {
             for (const { element, overlay } of elements) {
                 const wave = element.querySelector('.ecgWave');
@@ -7084,7 +7118,102 @@
                 const cover = element.querySelector('.rc-scroll-ctx-cover');
                 if (cover) { cover.style.top = `${wave.offsetTop}px`; cover.style.height = `${wave.offsetHeight}px`; }
             }
+            if (shape.tag) drawScrollTagWindows(view, box);
         });
+    }
+    // ── Event Tags 的選印範圍：選印區塊可選的 1 分鐘分三行，橘色底為目前選印的 8 秒（後 2 秒灰色：網站的 10 秒中報告只印出前 8 秒），
+    // 滑鼠移到心電圖上出現淡藍色的 10 秒框，點一下即把選印區塊移過去（與 Event Tag 心電圖視窗相同的規則：5 秒一格，
+    // 見 snapTagPrintStart、setTagPrintStart），不必開啟每一張的心電圖視窗。不需要編輯模式，與網站的 ◀ ▶ 相同；
+    // 開啟 Measure 時遮罩移開，交給網站量測。
+    const SCROLL_TAG_CONTEXT = 60;
+    const SCROLL_TAG_NOTE_TEMPLATE = '<div class="eventTag-tips rc-scroll-ctx-note"><span>Note:&#160;</span>'
+        + '<span ng-show="!af.editingSwitch || checkVirtualTag(currentData.tagTime)">{{af.eventTagNote.modifiedData.tips[currentData.dataTime]}}</span>'
+        + '<input ng-if="!checkVirtualTag(currentData.tagTime)" ng-show="af.editingSwitch" maxlength="70" class="input-tips"'
+        + ' ng-model="af.eventTagNote.modifiedData.tips[currentData.dataTime]" ng-focus="inputFocusEvent(true)" ng-blur="inputFocusEvent(false)"></div>';
+    function scrollTagCard(box) {
+        return box.closest('.content-blk > .ecg-blk');
+    }
+    // 依游標在哪一行、哪個位置換算成時間；不在任何一行的心電圖上時回傳 null。
+    function scrollTagPointTime(box, clientX, clientY) {
+        for (const row of box.rcRows || []) {
+            const wave = row.element.querySelector('.ecgWave');
+            const rect = wave?.getBoundingClientRect();
+            if (!rect || clientY < rect.top || clientY > rect.bottom || clientX < rect.left || clientX > rect.left + row.stripWidth) continue;
+            return row.rowFrom + (clientX - rect.left) / row.stripWidth * row.seconds;
+        }
+        return null;
+    }
+    function scrollTagLimits(view, box) {
+        return getTagPrintWindow(view.ctx.af, box.rcTime);
+    }
+    function installScrollTagPick(view, box) {
+        if (box.rcTagPick) return;
+        box.rcTagPick = true;
+        const hoverAt = event => {
+            if (scrollView !== view || view.mode !== 'context' || !box.rcRows || !event.target.closest('.rc-scroll-ctx-cover')
+                || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || labelDrag) return null;
+            const time = scrollTagPointTime(box, event.clientX, event.clientY);
+            return time === null ? null : snapTagPrintStart(scrollTagLimits(view, box), time, box.rcWindowEnd);
+        };
+        box.addEventListener('mousemove', event => {
+            const start = hoverAt(event);
+            if (start === box.rcHover) return;
+            box.rcHover = start;
+            drawScrollTagWindows(view, box);
+        });
+        box.addEventListener('mouseleave', () => {
+            if (box.rcHover == null) return;
+            box.rcHover = null;
+            drawScrollTagWindows(view, box);
+        });
+        box.addEventListener('click', event => {
+            const start = hoverAt(event);
+            if (start === null || event.button !== 0) return;
+            event.preventDefault();
+            event.stopPropagation();
+            const card = scrollTagCard(box);
+            let host = card && window.angular?.element(card).scope();
+            while (host && typeof host.adjustTagEventRange !== 'function') host = host.$parent;
+            if (!host) return;
+            const ctx = { af: view.ctx.af, host, tagTime: box.rcTime, detached: false };
+            if (start !== scrollTagLimits(view, box).start) setTagPrintStart(ctx, start);
+            box.rcHover = null;
+            drawScrollTagWindows(view, box);
+            quickToast(box, `選印時間：${formatTagClock(ctx, start)}–${formatTagClock(ctx, start + TAG_PRINT_SHOWN)}`);
+        });
+    }
+    // 每行畫出：目前的選印（橘色 8 秒＋灰色 2 秒）與滑鼠位置的 10 秒（淡藍色，左上角標出點一下後的選印時間）。
+    function drawScrollTagWindows(view, box) {
+        if (!box.rcRows) return;
+        const current = scrollTagLimits(view, box).start;
+        const hover = box.rcHover != null && box.rcHover !== current ? box.rcHover : null;
+        const signature = `${current}|${hover}`;
+        if (box.dataset.tagWin === signature && box.querySelector('.rc-scroll-tagwin')) return;
+        box.dataset.tagWin = signature;
+        for (const node of box.querySelectorAll('.rc-scroll-tagwin')) node.remove();
+        const card = scrollTagCard(box);
+        const host = card && window.angular?.element(card).scope();
+        for (const row of box.rcRows) {
+            const wave = row.element.querySelector('.ecgWave');
+            if (!wave) continue;
+            const pxPerSec = row.stripWidth / row.seconds;
+            const add = (kind, from, to, text = '') => {
+                const left = Math.max(0, (from - row.rowFrom) * pxPerSec);
+                const right = Math.min(row.stripWidth, (to - row.rowFrom) * pxPerSec);
+                if (right - left < 1) return;
+                const node = document.createElement('div');
+                node.className = `rc-scroll-tagwin is-${kind}`;
+                Object.assign(node.style, { left: `${left}px`, width: `${right - left}px`, top: `${wave.offsetTop}px`, height: `${wave.offsetHeight}px` });
+                if (text && from >= row.rowFrom) node.textContent = text;
+                row.element.appendChild(node);
+            };
+            add('current', current, current + TAG_PRINT_SHOWN);
+            add('cut', current + TAG_PRINT_SHOWN, current + TAG_PRINT_SECONDS);
+            if (hover !== null) {
+                const label = `點一下：選印 ${formatTagClock({ host }, hover)}–${formatTagClock({ host }, hover + TAG_PRINT_SHOWN)}`;
+                add('hover', hover, hover + TAG_PRINT_SECONDS, label);
+            }
+        }
     }
     function rebuildScrollCards(view) {
         const { ctx, content } = view;
@@ -7147,6 +7276,45 @@
     }
     function scrollEntryLight(entry) {
         return entry?.status === 'ready' && entry.result ? entry.result.light : '';
+    }
+    // 尚未選印時的第一個空位（Max HR sinus）：網站還沒有選印時清單只有候選的心電圖，選印後會把選印的那張加在清單最前面，
+    // 其餘全部往下移一格（例如 300 張變 301 張）。因此還沒有選印時在最前面先放一個同高的空位，選印後換成網站加入的卡片，
+    // 其他卡片的位置不變。空位不是網站的卡片，不影響網站的索引、Minimap 與目前這張（藍框）的編號。
+    // 網站的卡片依位置沿用（選印後同一批卡片換上往後挪一格的資料，最後多一張），空位拿掉或放回時，
+    // 瀏覽器的捲動定位（scroll anchoring）會把捲動位置跟著移一張卡片的高度，看起來每一張都往下（或往上）一格；
+    // 因此空位拿掉或放回時維持原本的捲動位置。
+    function keepScrollTop(view, change) {
+        const top = view.content.scrollTop;
+        change();
+        view.content.scrollTop = top;
+    }
+    function updateScrollBlank(view, cards = getScrollCards(view)) {
+        if (scrollView !== view || !view.ctx.config.blankFirst) return;
+        // 已選印：報告紀錄有選印時間，或網站已把選印的那張（勾選）放在第一張。
+        const printed = Number(view.ctx.config.printed(view.ctx.af)) > 0 || !!(cards[0] && scrollCardData(cards[0])?.selectedEvent);
+        const show = !printed && cards.length > 0 && !view.printOnly;
+        if (!show) {
+            if (view.blank) {
+                const blank = view.blank;
+                view.blank = null;
+                keepScrollTop(view, () => blank.remove());
+                // 選印後最前面多了一張：目前這張（藍框）跟著原本的卡片往下一格。
+                if (printed && cards.length > view.count && view.count > 0) view.active = Math.min(view.active + 1, cards.length - 1);
+            }
+            return;
+        }
+        if (!view.blank) {
+            const blank = view.blank = document.createElement('div');
+            blank.className = 'rc-scroll-blank';
+            blank.innerHTML = '<div><b>尚未選印</b><br>選印後那張心電圖會放在這裡，下方的順序不會改變</div>';
+        }
+        // 放在捲動區最前面（ng-repeat 的註解標記之前），網站新增的卡片才會排在空位後面。
+        if (view.content.firstChild !== view.blank) keepScrollTop(view, () => view.content.insertBefore(view.blank, view.content.firstChild));
+        const [first, second] = cards;
+        const height = first.offsetHeight;
+        if (height) view.blank.style.height = `${height}px`;
+        const gap = second ? second.offsetTop - first.offsetTop - first.offsetHeight : 0;
+        view.blank.style.marginBottom = `${Math.max(0, gap)}px`;
     }
     // 卡片標題列：時間後方加上燈號與分數；右側評分欄列出各條件的明細。
     function decorateScrollCard(view, card, index) {
@@ -7241,6 +7409,7 @@
     function buildScrollMap(view) {
         view.map.textContent = '';
         view.cells = [];
+        view.mapSeen = null;
         const track = view.mapTrack = document.createElement('div');
         track.className = 'rc-scroll-map-track';
         view.mapTicks = document.createElement('div');
@@ -7259,24 +7428,40 @@
         view.map.appendChild(track);
         layoutScrollMap(view);
     }
+    // 格狀 Minimap（view.bpmMap，所有清單）：格狀排列，每列 SCROLL_MAP_BPM_COLS 格、由左而右再往下（與清單順序相同），
+    // 格子較高才放得下 BPM 數字，面板寬度不變，一頁 100 張不必捲動 Minimap；刻度標在第 1、11、21…張所在的列。
     function layoutScrollMap(view) {
         if (!view.mapTrack) return;
-        const height = view.map.clientHeight;
-        const pitch = Math.min(SCROLL_MAP_CELL_MAX, Math.max(SCROLL_MAP_CELL_MIN, height / Math.max(1, view.count)));
+        // 格狀時上下各留 SCROLL_MAP_BPM_PAD，第一列與最後一列（含目前這張的外框）不貼著 Minimap 邊緣；
+        // 每列下方本來就有 3px 間距（格狀每列至少 15px），因此可用高度多算這 3px，上下留白才會一樣。
+        const pad = view.mapPad = view.bpmMap ? SCROLL_MAP_BPM_PAD : 0;
+        const height = view.mapSpace = view.map.clientHeight - (view.bpmMap ? pad * 2 - 3 : 0);
+        const cols = view.mapCols = view.bpmMap ? SCROLL_MAP_BPM_COLS : 1;
+        const rows = view.mapRows = Math.ceil(view.count / cols);
+        const pitch = view.bpmMap ? Math.min(SCROLL_MAP_CELL_MAX, Math.max(SCROLL_MAP_BPM_CELL_MIN, height / Math.max(1, rows)))
+            : Math.min(SCROLL_MAP_CELL_MAX, Math.max(SCROLL_MAP_CELL_MIN, height / Math.max(1, view.count)));
         const gap = pitch >= 12 ? 3 : 2;
         view.mapCell = pitch;
-        view.mapTrack.style.height = `${view.count * pitch}px`;
+        view.mapTrack.style.height = `${rows * pitch}px`;
+        view.mapTrack.style.top = `${pad}px`;
+        const gutter = view.bpmMap ? SCROLL_MAP_BPM_GUTTER : SCROLL_MAP_GUTTER;
+        const width = (view.map.clientWidth - gutter - 2) / cols;
         view.cells.forEach((cell, i) => {
-            cell.style.top = `${i * pitch}px`;
+            cell.style.top = `${Math.floor(i / cols) * pitch}px`;
             cell.style.height = `${pitch - gap}px`;
+            if (cols > 1) {
+                cell.style.left = `${gutter + (i % cols) * width}px`;
+                cell.style.width = `${width - 1}px`;
+            }
         });
-        // 編號刻度：第 1 張與每 step 張標一次。
-        const step = SCROLL_MAP_TICK_STEPS.find(value => value * pitch >= 28) || SCROLL_MAP_TICK_STEPS[SCROLL_MAP_TICK_STEPS.length - 1];
+        // 編號刻度：第 1 張與每 step 張標一次（格狀時為第 1、1＋step…張所在的列）。
+        const step = SCROLL_MAP_TICK_STEPS.find(value => value / cols * pitch >= 28)
+            || SCROLL_MAP_TICK_STEPS[SCROLL_MAP_TICK_STEPS.length - 1];
         view.mapTicks.textContent = '';
-        for (let n = 1; n <= view.count; n = n === 1 ? step : n + step) {
+        for (let n = 1; n <= view.count; n = n === 1 && cols === 1 ? step : n + step) {
             const tick = document.createElement('div');
             tick.className = 'rc-scroll-map-tick';
-            tick.style.top = `${(n - 1) * pitch + (pitch - gap) / 2}px`;
+            tick.style.top = `${Math.floor((n - 1) / cols) * pitch + (pitch - gap) / 2}px`;
             tick.innerHTML = `<span>${n}</span>`;
             view.mapTicks.appendChild(tick);
         }
@@ -7314,11 +7499,13 @@
         if (data?.isPrintSection || (time !== null && sets.section.has(time))) kinds.push('section');
         return kinds;
     }
+    // 格子內顯示這張的 BPM（見 scrollMapValue），滑過的說明列出細節。
     function updateScrollCell(view, card, index, entry, light) {
         const cell = view.cells[index];
         if (!cell) return;
         const data = scrollCardData(card);
         const time = view.items[index];
+        const ectopic = view.bpmMap ? scrollMapValue(view, data, time, entry) : null;
         // HR／R-R 清單只有一張會印出（報告記錄的那張）；其他清單依選印種類：綠色選印（卡片勾選框）、
         // 橘色強制選印、藍色區段選印，一張可能同時有兩種以上（見 getScrollPrintKinds）。
         const kinds = view.ctx.config.printed
@@ -7326,15 +7513,17 @@
             : getScrollPrintKinds(view, data, time);
         const printed = kinds.length > 0;
         const starred = !!data?.isSpecific;
-        const big = view.mapCell - 3 >= 9;
+        // BPM 格狀 Minimap：格子內放 BPM，選印只以底色表示、星號為右上角的金色圓點。
+        const big = !view.bpmMap && view.mapCell - 3 >= 9;
         // 最近一次新增的選印（見 trackScrollNewPrints）：Minimap 加黃框並標「新」。
         const fresh = printed && !!view.newTimes?.has(time);
-        const signature = `${light}|${kinds.join(',')}|${starred}|${index === view.active}|${big}|${fresh}`;
+        const signature = `${light}|${kinds.join(',')}|${starred}|${index === view.active}|${big}|${fresh}|${ectopic ? `${ectopic.cell}|${ectopic.kind}|${ectopic.title}` : ''}`;
         if (cell.dataset.signature === signature) return;
         cell.dataset.signature = signature;
         cell.className = 'rc-scroll-map-cell' + (light ? ` is-${light}` : '') + (view.scored ? '' : ' is-plain') + (printed ? ' is-printed' : '')
-            + (starred ? ' is-starred' : '') + (big ? '' : ' is-small') + (index === view.active ? ' is-active' : '') + (fresh ? ' is-new' : '');
-        // 不評分的清單：燈號顏色即選印種類，同時有多種時左右分色。
+            + (starred ? ' is-starred' : '') + (big ? '' : ' is-small') + (index === view.active ? ' is-active' : '') + (fresh ? ' is-new' : '')
+            + (ectopic?.kind ? ` is-${ectopic.kind}` : '') + (ectopic?.none ? ' is-none' : '') + (ectopic?.narrow ? ' is-narrow' : '');
+        // 不評分的清單：底色即選印種類，同時有多種時左右分色（評分的清單底色為燈號，見 CSS）。
         if (!view.scored) {
             const colors = kinds.map(kind => SCROLL_PRINT_KINDS[kind].color);
             cell.style.background = !colors.length ? '' : colors.length === 1 ? colors[0]
@@ -7342,14 +7531,17 @@
         }
         cell.querySelector('.rc-map-print').textContent = big && printed ? (fresh ? '新' : '印') : '';
         cell.querySelector('.rc-map-star').textContent = big && starred ? '★' : '';
+        if (view.bpmMap) cell.querySelector('.rc-map-print').textContent = ectopic?.cell || '';
+        cell.classList.toggle('is-fast', !!view.bpmMap && Number(ectopic?.cell) >= 100);
         const printText = view.scored ? (printed ? '　已選印' : '') : kinds.map(kind => `　${SCROLL_PRINT_KINDS[kind].name}`).join('');
-        cell.title = `#${index + 1}` + (light ? `　${entry.result.score} 分` : '') + printText + (fresh ? '　最新選印' : '') + (starred ? '　★' : '');
+        cell.title = `#${index + 1}` + (light ? `　${entry.result.score} 分` : '') + (ectopic ? `　${ectopic.title}` : '') + printText + (fresh ? '　最新選印' : '') + (starred ? '　★' : '');
     }
     // 藍框：目前畫面中看得到的卡片範圍。Minimap 放不下所有燈號時，依清單捲動的比例移動，使藍框保持在 Minimap 內。
     function updateScrollMapView(view) {
         if (!view.mapView || !view.count) return;
         const { content } = view;
-        const overflow = Math.max(0, view.count * view.mapCell - view.map.clientHeight);
+        const cols = view.mapCols || 1;
+        const overflow = Math.max(0, (view.mapRows ?? view.count) * view.mapCell - (view.mapSpace ?? view.map.clientHeight));
         const range = content.scrollHeight - content.clientHeight;
         view.mapOffset = overflow && range > 0 ? overflow * Math.min(1, Math.max(0, content.scrollTop / range)) : 0;
         view.mapTrack.style.transform = `translateY(${-view.mapOffset}px)`;
@@ -7368,20 +7560,38 @@
         const first = firstBelow(top);
         let last = firstBelow(bottom);
         if (last >= cards.length || cards[last].offsetTop >= bottom) last--;
-        if (first >= cards.length || last < first) { view.mapView.style.display = 'none'; return; }
+        const visible = first < cards.length && last >= first;
+        // 格狀（每列多格）：整列的藍框會框到畫面外的卡片，改為逐格標示畫面中看得到的卡片（data-seen）。
+        if (cols > 1) {
+            view.mapView.style.display = 'none';
+            const [from, to] = visible ? [first, last] : [-1, -2];
+            const [oldFrom, oldTo] = view.mapSeen || [-1, -2];
+            if (from === oldFrom && to === oldTo) return;
+            view.mapSeen = [from, to];
+            for (let i = Math.max(0, Math.min(from, oldFrom)); i <= Math.max(to, oldTo) && i < view.cells.length; i++) {
+                const cell = view.cells[i];
+                if (i >= from && i <= to) cell.dataset.seen = ''; else delete cell.dataset.seen;
+            }
+            return;
+        }
+        if (!visible) { view.mapView.style.display = 'none'; return; }
         view.mapView.style.display = '';
-        view.mapView.style.top = `${first * view.mapCell - 1}px`;
-        view.mapView.style.height = `${Math.max(4, (last - first + 1) * view.mapCell + 1)}px`;
+        const firstRow = Math.floor(first / cols);
+        view.mapView.style.top = `${firstRow * view.mapCell - 1}px`;
+        view.mapView.style.height = `${Math.max(4, (Math.floor(last / cols) - firstRow + 1) * view.mapCell + 1)}px`;
     }
     // 點燈號跳到該張；點空白處或拖曳時依位置比例捲動；在 Minimap 上滾動滑鼠滾輪即捲動清單。
     function installScrollMapDrag(view) {
         const { map } = view;
         const scrollToPoint = clientY => {
             const rect = map.getBoundingClientRect();
-            const total = view.count * view.mapCell;
+            const total = (view.mapRows ?? view.count) * view.mapCell;
+            const pad = view.mapPad || 0;
             const { content } = view;
-            if (total <= rect.height) {
-                const index = Math.max(0, Math.min(view.count - 1, Math.floor((clientY - rect.top) / Math.max(1, view.mapCell))));
+            if (total <= (view.mapSpace ?? rect.height)) {
+                // 格狀時跳到該列的第一張。
+                const row = Math.floor((clientY - rect.top - pad) / Math.max(1, view.mapCell));
+                const index = Math.max(0, Math.min(view.count - 1, row * (view.mapCols || 1)));
                 scrollToCard(view, index, 'auto');
             } else {
                 const ratio = Math.min(1, Math.max(0, (clientY - rect.top) / rect.height));
@@ -7408,7 +7618,7 @@
     function scrollToCard(view, index, behavior = 'smooth') {
         const card = getScrollCards(view)[index];
         // 只捲動卡片捲動區（卡片的 offsetTop 以 .content-blk 為基準，它是 position: relative）。
-        if (card) view.content.scrollTo({ top: Math.max(0, card.offsetTop - 3), behavior });
+        if (card) view.content.scrollTo({ top: index === 0 ? 0 : Math.max(0, card.offsetTop - 3), behavior });
     }
     function setScrollActive(view, index, scroll = true) {
         if (!(index >= 0 && index < view.count)) return;
@@ -7487,6 +7697,82 @@
         }
         view.prevPrinted = now;
         return refiltered;
+    }
+    // VEB／SVEB 清單的捲動檢視：右側 Minimap 每格顯示該張事件心搏的 BPM，
+    // 一頁 100 張不必逐張看標籤列上方的小字（見 layoutScrollMap 的格狀排列）；滑過格子列出這張每顆同種早搏的 BPM。
+    // 由卡片資料計算（網站只替畫面附近的卡片畫標籤，見 suspendScrollCard）：dialogAnno 的標籤套用未儲存的修改
+    // （af.ecgAnno.modifiedData），BPM 為該心搏與前一顆的 R-R 換算，與網站標籤列上方的數字相同。A 與網站相同顯示為 S。
+    // 事件本身的心搏：最接近事件時間的 V／S（及與它相連、同類的 V／S）；只看清單的種類（VEB 只看 V、SVEB 只看 S）。
+    // 事件的心搏已改成其他標籤（這張沒有該種早搏）時格子顯示「無」。
+    // 清單的事件時間只記到整秒，事件的心搏實際落在其後 0～1 秒（偶爾稍多）：以事件時間＋0.5 秒為中心找最接近的同種早搏，
+    // 事件時間前 1 秒至後 2 秒內優先；範圍內沒有時改用整張心電圖中最接近的那顆（只有整張都沒有才顯示「無」）。
+    const SCROLL_ECTOPIC_CENTER = 0.5;
+    const SCROLL_ECTOPIC_WINDOW = [-1, 2];
+    const scrollEctopicCache = new WeakMap(); // 卡片資料 → { mods, result }：未儲存的修改沒變時不重算
+    function readScrollEctopic(view, data) {
+        const anno = data?.dialogAnno;
+        const [from, to] = (data?.posInfo?.idxRange || []).map(Number);
+        const rate = Number(data?.posInfo?.sampleRate);
+        if (!Array.isArray(anno) || !anno.length || !(rate > 0) || !Number.isFinite(from) || !Number.isFinite(to)) return null;
+        const cached = scrollEctopicCache.get(data);
+        if (cached && cached.mods === view.ectopicMods && cached.anno === anno) return cached.result;
+        const labels = new Map(anno.filter(beat => Number.isInteger(beat?.index)).map(beat => [beat.index, beat.type]));
+        const modified = view.ctx.af.ecgAnno?.modifiedData;
+        for (const item of Array.isArray(modified) ? modified : []) {
+            const index = Number(item?.[1]);
+            if (item?.[4] && index >= from && index <= to) labels.set(index, item[2]);
+        }
+        const classOf = type => type === 'V' ? 'V' : type === 'S' || type === 'A' ? 'S' : type === 'N' ? 'N' : '';
+        const beats = [...labels].filter(([, type]) => classOf(type)).sort((a, b) => a[0] - b[0])
+            .map(([index, type], i, list) => {
+                const gap = i ? index - list[i - 1][0] : 0;
+                return { index, kind: classOf(type), ms: gap ? Math.round(gap / rate * 1000) : null, bpm: gap ? Math.round(60 * rate / gap) : null };
+            });
+        // 只看這個清單的早搏種類（VEB Isolated 只看 V、SVEB Isolated 只看 S），另一種不列出、也不當成事件的心搏。
+        const target = QUICK_PRINT_TYPES[view.ctx.type]?.beat;
+        const ectopic = beats.filter(beat => beat.kind !== 'N' && (!target || beat.kind === target));
+        // 事件本身的心搏：最接近事件時間的 V／S，再往前後延伸相連（中間沒有其他心搏）、同類的 V／S。
+        const main = new Set();
+        const time = toEventTime(data);
+        const start = Number(data.dataTmsRange?.[0]);
+        if (ectopic.length && time !== null && Number.isFinite(start)) {
+            const at = from + (time - start) * rate;
+            const center = at + SCROLL_ECTOPIC_CENTER * rate;
+            const offset = beat => (beat.index - at) / rate;
+            const inWindow = ectopic.filter(beat => offset(beat) >= SCROLL_ECTOPIC_WINDOW[0] && offset(beat) <= SCROLL_ECTOPIC_WINDOW[1]);
+            const nearest = (inWindow.length ? inWindow : ectopic)
+                .reduce((best, beat) => Math.abs(beat.index - center) < Math.abs(best.index - center) ? beat : best);
+            const position = beats.indexOf(nearest);
+            for (let i = position; i >= 0 && beats[i].kind === nearest.kind; i--) main.add(beats[i]);
+            for (let i = position + 1; i < beats.length && beats[i].kind === nearest.kind; i++) main.add(beats[i]);
+        }
+        const parts = ectopic.map(beat => ({ kind: beat.kind, bpm: beat.bpm, ms: beat.ms, main: main.has(beat) }));
+        // Minimap 顯示事件的第一顆心搏（Couplet 等多顆時為第一顆）；整張都沒有該種早搏時顯示「無」。
+        const first = parts.find(part => part.main);
+        const title = !parts.length ? `無 ${target || 'V／S'}`
+            : parts.map(part => `${part.kind} ${part.bpm ?? '—'}`).join('、') + (parts.some(part => part.bpm) ? ' bpm' : '');
+        const result = { parts, title, target, cell: first ? String(first.bpm ?? '—') : '無', kind: first?.kind || '', none: !first };
+        scrollEctopicCache.set(data, { mods: view.ectopicMods, anno, result });
+        return result;
+    }
+    // Minimap 格子的內容 { cell: 顯示的文字, kind: 'V'／'S'（字色）, none: 找不到, title: 滑過的說明 }，沒有內容的清單回傳 null：
+    // VEB／SVEB Isolated 為事件心搏的 BPM（見 readScrollEctopic，其他子項目暫不顯示）；Min／Max HR、Max HR sinus 為網站清單的平均 HR；
+    // Longest R-R 為最長 R-R 的秒數（小數兩位，評分讀到心電圖後才有）。Tachy／Brady／Pause、Event Tags、Specifics 沒有數字，只顯示選印顏色。
+    function scrollMapValue(view, data, time, entry) {
+        const { type } = view.ctx;
+        // VEB／SVEB 只有 Isolated 顯示數字；Couplet、Run 等其他子項目暫不顯示，只顯示選印顏色。
+        if (QUICK_PRINT_TYPES[type]?.kind === 'isolated') return data ? readScrollEctopic(view, data) : null;
+        if (HR_VALUE_LISTS[type]) {
+            const hr = view.hrValues?.get(time);
+            return hr === undefined ? null : { cell: String(hr), kind: '', none: false, title: `清單 HR ${hr} bpm` };
+        }
+        if (type === 'rr') {
+            const longest = entry?.result?.longest;
+            if (!longest) return null;
+            const seconds = longest.gap.toFixed(2);
+            return { cell: seconds, kind: '', none: false, narrow: true, title: `最長 R-R ${seconds} 秒（${Math.round(60 / longest.gap)} bpm）` };
+        }
+        return null;
     }
     // 換一個（VEB／SVEB 清單的捲動檢視）：選印的卡片標題列加上按鈕，依快速選印的規則（與選印清單的「換一個」相同）
     // 換成另一張：取消這張、選印找到的那張，這張記為淘汰（之後快速選印、換一個不再選回）。橘色強制選印由網站決定，不顯示。
@@ -7741,6 +8027,9 @@
         window.addEventListener('click', block, { capture: true, once: true });
         setTimeout(() => window.removeEventListener('click', block, true), 0);
         if (scrollView) setTimeout(() => tickScrollView(scrollView), 50);
+        // 最後經過的那張為 Shift＋左鍵區間的起點（見 invertAnchor）。
+        const lastCard = ended.last || ended.start;
+        setInvertAnchor(lastCard, ended.from, ended.to);
         quickToast(ended.start.isConnected ? ended.start.querySelector('.graphy-cover') : null,
             ended.to === 'artifact' ? `已消除 ${ended.count} 張（Artifact）` : `已恢復 ${ended.count} 張`);
     }
@@ -7812,6 +8101,98 @@
     document.addEventListener('pointercancel', () => endSwipe(), true);
     window.addEventListener('blur', () => endSwipe());
 
+    // ── Tachy／Brady／Pause：Shift＋左鍵區間消除（可跨頁） ──
+    // 點一張（或拖曳消除／恢復）後，該張為起點（invertAnchor）；之後在清單中任一張按 Shift＋左鍵，
+    // 起點到這張之間（依清單順序，含兩端，可在不同頁）全部比照起點：起點由未消除改為 Artifact 時，區間內未消除的都改為 Artifact；
+    // 起點由 Artifact 恢復時，區間內 Artifact 的都恢復。PSVT、VT 不受影響。需編輯模式。
+    // 每張的處理與網站點一下相同（eventOperationControl：取消選印、Pause 的藍色區段選印，寫入未儲存修改）；
+    // 不在目前頁面的項目沒有卡片，依網站記錄（af.<type>Modified.modifiedData、選印、區段選印）組出同樣的資料交給網站處理。
+    // 完成後這張成為新的起點，可接著往下再按 Shift＋左鍵。
+    let invertAnchor = null; // { af, type, time, from, to }
+    function invertListKey(type) {
+        return /^pause/.test(type) ? 'pause' : type;
+    }
+    function getInvertContext(card) {
+        let scope;
+        try { scope = window.angular?.element(card).scope(); } catch (_) { return null; }
+        const af = scope?.af;
+        const type = af?.eventDialog?.dscp?.type;
+        if (!af || !SWIPE_TYPES.includes(type)) return null;
+        let host = scope;
+        while (host && !Object.prototype.hasOwnProperty.call(host, 'eventOperationControl')) host = host.$parent;
+        if (typeof host?.eventOperationControl !== 'function') host = scope;
+        if (typeof host?.eventOperationControl !== 'function') return null;
+        return { scope, host, af, type, data: scope.currentData, time: toEventTime(scope.currentData) };
+    }
+    function setInvertAnchor(card, from, to) {
+        const ctx = card?.isConnected ? getInvertContext(card) : null;
+        const valid = ctx && ctx.time !== null && [from, to].sort().join() === 'artifact,none';
+        invertAnchor = valid ? { af: ctx.af, type: ctx.type, time: ctx.time, from, to } : null;
+    }
+    // 不在目前頁面的項目：目前狀態取自網站的未儲存修改（Tachy：artifact／sinus／vt／psvt；Brady：artifact／sinus；Pause：artifact）。
+    function invertStateOf(af, type, time) {
+        const mods = af[`${invertListKey(type)}Modified`]?.modifiedData || {};
+        for (const state of ['artifact', 'psvt', 'vt']) {
+            if (Array.isArray(mods[state]) && mods[state].some(value => toEventTime(value) === time)) return state;
+        }
+        return 'none';
+    }
+    function applyInvertRange(ctx, card) {
+        const anchor = invertAnchor;
+        const toast = message => quickToast(card.querySelector('.graphy-cover'), message, true);
+        if (!anchor || anchor.af !== ctx.af || anchor.type !== ctx.type) { toast('請先點一張（或拖曳）設定起點，再按 Shift＋左鍵選終點'); return; }
+        if (ctx.af.loading?.ecg) { toast('心電圖載入中，請稍後再按'); return; }
+        const ed = ctx.af.eventDialog;
+        const flat = (Array.isArray(ed.pageData) ? ed.pageData.flat() : []).map(toEventTime);
+        const from = flat.indexOf(anchor.time);
+        const to = flat.indexOf(ctx.time);
+        if (from < 0 || to < 0) { toast('起點已不在清單中，請重新點一張設定起點'); return; }
+        const [low, high] = from <= to ? [from, to] : [to, from];
+        const cards = new Map((Array.isArray(ed.currentData) ? ed.currentData : []).map(item => [toEventTime(item), item]));
+        const printed = new Set((ctx.af.printDialog?.selectedEvents?.[ed.dscp?.printedEventType] || []).map(toEventTime));
+        const sections = new Set([...(Array.isArray(ed.section) ? ed.section : []),
+            ...Object.keys(ctx.af.eventRecordRange?.[invertListKey(ctx.type)] || {})].map(toEventTime));
+        const stateOf = item => item.selectedType || 'none';
+        let count = 0;
+        ctx.host.$apply(() => {
+            for (let i = low; i <= high; i++) {
+                const time = flat[i];
+                if (time === null) continue;
+                // 目前頁面的卡片直接用網站的資料（畫面跟著更新）；其他頁組出相同欄位的資料。
+                const item = cards.get(time) || { startTime: time, selectedType: invertStateOf(ctx.af, ctx.type, time),
+                    selectedEvent: printed.has(time), isPrintSection: ctx.type === 'pause' && sections.has(time), chkDisabled: false };
+                if (stateOf(item) !== anchor.from) continue;
+                for (let step = 0; step < 4 && stateOf(item) !== anchor.to; step++) ctx.host.eventOperationControl(item);
+                if (stateOf(item) === anchor.to) count++;
+            }
+        });
+        invertAnchor = { ...anchor, time: ctx.time };
+        if (scrollView) setTimeout(() => tickScrollView(scrollView), 50);
+        quickToast(card.querySelector('.graphy-cover'), `第 ${low + 1}–${high + 1} 張：`
+            + (anchor.to === 'artifact' ? `已消除 ${count} 張（Artifact）` : `已恢復 ${count} 張`));
+    }
+    // Shift＋左鍵：不交給網站（網站會把它當成點一下切換這張），也不反白文字。
+    document.addEventListener('mousedown', event => {
+        if (event.button === 0 && event.shiftKey && event.target.closest?.('#af-event-dialog .graphy-cover')) event.preventDefault();
+    }, true);
+    document.addEventListener('click', event => {
+        if (event.button !== 0 || isDisabledPage() || event.ctrlKey || event.metaKey || event.altKey) return;
+        const cover = event.target.closest?.('#af-event-dialog .graphy-cover');
+        const card = cover?.closest(HR_CARD_SELECTOR);
+        const ctx = card && getInvertContext(card);
+        if (!ctx?.af.editingSwitch || ctx.time === null) return;
+        if (event.shiftKey) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            window.getSelection?.()?.removeAllRanges();
+            applyInvertRange(ctx, card);
+            return;
+        }
+        // 一般點一下：網站切換後記下這張為起點（只記未消除 ↔ Artifact）。
+        const before = ctx.data?.selectedType || 'none';
+        setTimeout(() => setInvertAnchor(card, before, ctx.data?.selectedType || 'none'), 0);
+    }, true);
+
     // 捲動檢視中網站替清單重新分頁時會用到捲動檢視的每頁張數（全部一頁），例如 Max HR 的「Sync to Max Sinus HR」
     // 關閉清單後立即重建 Max HR sinus 的分頁；之後開啟該清單會變成一頁、兩欄列出全部心電圖。
     // 清單不在捲動檢視中、卻有某頁超過每頁張數時，依每頁張數重新分頁（停在第 1 頁）。
@@ -7846,7 +8227,7 @@
                     const current = getScrollListContext(dialog);
                     if (current) openScrollView(current);
                 });
-                toolbar.insertBefore(button, toolbar.querySelector('.rc-hr-af, .rc-hr-restore'));
+                toolbar.insertBefore(button, toolbar.querySelector('.rc-hr-af'));
             }
             const on = scrollView?.ctx.dialog === dialog;
             const text = on ? '☰ 返回分頁' : `☰ 捲動檢視 ${ctx.ed.pageData.flat().length}`;
