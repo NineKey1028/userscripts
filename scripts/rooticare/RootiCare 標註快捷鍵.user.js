@@ -87,6 +87,8 @@
  *                          （含排除後的結果）；卡片放在與原本清單同高的捲動區內，標題列（Salva 等按鈕）與工具列不會捲走；
  *                          卡片與網站原本相同（心電圖維持原本大小，格線為正方形），可照常修改標籤、選印、加星號、點時間開啟心電圖視窗；
  *                          為了讓修改標籤保持流暢，只有畫面附近的卡片會即時更新，遠處的卡片捲到附近時才補上最新的標籤；
+ *                          改標籤時（Alt＋數字、數字鍵、點擊）只重畫時間範圍包含該心搏的心電圖，其他心電圖不重畫（所有清單皆適用）；
+ *                          數字鍵／Alt＋數字點一次直接改為目標類型（S／V 改 N 不再經過刪除、連點 2～3 次）；
  *                          每張標題列加上燈號與分數：綠＝滿分、黃＝有扣分、紅＝零分；
  *                          右側評分欄：扣分的條件逐行列出原因與扣分，通過的條件縮成綠色小標籤（滑過看說明）；
  *                          條件：BPM 速度是否平均（RR 與中位數的差距）、標籤是否集中或有一段沒有標籤，
@@ -937,13 +939,15 @@
 
     // 區間修改更新顯示文字後，原生 D3 點擊狀態 typeIdx 可能仍保留舊值。
     // 原生循環為 N / A（顯示 S）/ V / X（刪除），點擊前以顯示標籤同步。
+    const LABEL_TYPE_INDEX = { N: 0, S: 1, A: 1, V: 2, X: 3, '': 3 };
+    // 直接跳到目標類型（見 doLockedClick 的 target）時，這張標籤的 typeIdx 已預先設定，點擊時不再依顯示文字同步。
+    let presetLabel = null;
     function syncLabelClickState(el) {
         if (isDisabledPage()) return;
-        if (!el?.classList?.contains('annoText') || !el.closest(TARGET_BLOCK_SELECTOR)) return;
-        const indices = { N: 0, S: 1, A: 1, V: 2, X: 3, '': 3 };
+        if (!el?.classList?.contains('annoText') || !el.closest(TARGET_BLOCK_SELECTOR) || el === presetLabel) return;
         const text = el.textContent.trim();
-        if (Object.prototype.hasOwnProperty.call(indices, text)) {
-            el.setAttribute('typeIdx', String(indices[text]));
+        if (Object.prototype.hasOwnProperty.call(LABEL_TYPE_INDEX, text)) {
+            el.setAttribute('typeIdx', String(LABEL_TYPE_INDEX[text]));
         }
     }
 
@@ -953,9 +957,17 @@
     }, true);
 
     // 依序發送左鍵按下、放開與點擊事件。
-    function doLockedClick(el, x, y) {
+    // target：直接改為該類型（N／S／V／''）。網站點擊時把 typeIdx 加 1 當作新類型（N→A→V→X→N），
+    // 修改紀錄的原類型則取自標籤的 ogType（原始資料），與 typeIdx 無關；
+    // 因此預先把 typeIdx 設為目標的前一個，點一次即到位，不必逐次點擊（S／V 改 N 原本要經過刪除，點 2～3 次）。
+    function doLockedClick(el, x, y, target = null) {
         if (!el) return;
-        syncLabelClickState(el);
+        if (target !== null && el.classList?.contains('annoText') && LABEL_TYPE_INDEX[target] !== undefined) {
+            el.setAttribute('typeIdx', String((LABEL_TYPE_INDEX[target] + 3) % 4));
+            presetLabel = el;
+        } else {
+            syncLabelClickState(el);
+        }
         const opts = {
             bubbles: true,
             cancelable: true,
@@ -964,9 +976,13 @@
             clientX: x,
             clientY: y
         };
-        el.dispatchEvent(new MouseEvent('mousedown', opts));
-        el.dispatchEvent(new MouseEvent('mouseup', opts));
-        el.dispatchEvent(new MouseEvent('click', opts));
+        try {
+            el.dispatchEvent(new MouseEvent('mousedown', opts));
+            el.dispatchEvent(new MouseEvent('mouseup', opts));
+            el.dispatchEvent(new MouseEvent('click', opts));
+        } finally {
+            presetLabel = null;
+        }
     }
 
     // 發送原生方向鍵事件，沿用網站的縮放處理。
@@ -1027,9 +1043,85 @@
         return steps < 0 ? steps + sequence.length : steps;
     }
 
+    // 效能：網站每張心電圖（10 秒圖、選印範圍的 30 秒圖等）都監看同一份未儲存修改（af.ecgAnno.modifiedData），
+    // 改一個標籤時所有心電圖都清空重畫標籤層（每張約 4 ms；捲動檢視一頁 100 張時畫面附近約 26 張，合計約 110 ms，
+    // 實測一次修改由 160 ms 降到 50 ms）。修改紀錄每筆的第一欄是該心搏的時間（秒），
+    // 因此比對修改前後增加、減少或被取代的紀錄，全都不在這張心電圖的時間範圍（startTime 起 segSec 秒，前後各留 1 秒）內時，略過重畫
+    // （同一個標籤再改一次時網站會取代原本那筆紀錄，也只重畫相關的心電圖）。
+    // 第一次繪製、資料格式不符或無法判斷時間時照常重畫。
+    // 暫停中的卡片（捲動檢視的 $$rcSuspended）也一併處理：回到畫面附近時同樣只在需要時才重畫。
+    const FAST_REDRAW_MARGIN_SEC = 1;
+    const FAST_REDRAW_INTERVAL_MS = 200;
+    let fastRedrawAt = 0;
+    // 修改前後不同的紀錄（只在其中一邊出現的，含重複次數）。同一次變動各張心電圖都要比對，以內容為鍵快取一次結果。
+    let changedCache = { key: '', entries: [] };
+    function changedModifiedEntries(value, previous) {
+        const after = value.map(entry => JSON.stringify(entry));
+        const before = previous.map(entry => JSON.stringify(entry));
+        const key = `${before.join('\n')}\u0000${after.join('\n')}`;
+        if (changedCache.key === key) return changedCache.entries;
+        const count = new Map();
+        for (const text of before) count.set(text, (count.get(text) || 0) + 1);
+        const entries = [];
+        after.forEach((text, i) => {
+            const left = count.get(text) || 0;
+            if (left > 0) count.set(text, left - 1); else entries.push(value[i]);
+        });
+        for (const [text, left] of count) for (let i = 0; i < left; i++) entries.push(JSON.parse(text));
+        changedCache = { key, entries };
+        return entries;
+    }
+    function fastModifiedListener(original) {
+        return function (value, previous, scope) {
+            try {
+                const start = Number(scope?.startTime);
+                const length = Number(scope?.segSec);
+                // startTime 須為秒（不是毫秒），長度合理，才依時間判斷。
+                if (Array.isArray(value) && Array.isArray(previous) && value !== previous
+                    && Number.isFinite(start) && start > 0 && start < 1e11 && length > 0 && length <= 3600) {
+                    const changed = changedModifiedEntries(value, previous);
+                    const outside = changed.length > 0 && changed.every(entry => {
+                        const time = Number(entry?.[0]);
+                        return Number.isFinite(time)
+                            && (time < start - FAST_REDRAW_MARGIN_SEC || time > start + length + FAST_REDRAW_MARGIN_SEC);
+                    });
+                    if (outside) return undefined;
+                }
+            } catch (_) { /* 判斷失敗時照常重畫 */ }
+            return original.apply(this, arguments);
+        };
+    }
+    function ensureFastLabelRedraw(force = false) {
+        const now = performance.now();
+        if (!window.angular || (!force && now - fastRedrawAt < FAST_REDRAW_INTERVAL_MS)) return;
+        fastRedrawAt = now;
+        let root;
+        try { root = window.angular.element(document.body).injector()?.get('$rootScope'); } catch (_) { return; }
+        if (!root) return;
+        walkScope(root, scope => {
+            for (const list of [scope.$$watchers, scope.$$rcSuspended]) {
+                if (!Array.isArray(list)) continue;
+                for (const watcher of list) {
+                    if (String(watcher.exp) !== 'modifiedData' || watcher.rcFastRedraw || typeof watcher.fn !== 'function') continue;
+                    watcher.fn = fastModifiedListener(watcher.fn);
+                    watcher.rcFastRedraw = true;
+                }
+            }
+        });
+    }
+
+    // 按下 Alt（準備 Alt＋數字）或直接點標籤時先處理，第一次修改就生效。
+    document.addEventListener('keydown', event => {
+        if (event.key === 'Alt' && !event.repeat && !isDisabledPage()) ensureFastLabelRedraw(true);
+    }, true);
+    document.addEventListener('mousedown', event => {
+        if (!isDisabledPage() && event.isTrusted && event.target?.closest?.('.annoText, svg.ecgRMarker')) ensureFastLabelRedraw();
+    }, true);
+
     // 以模擬點擊將指定位置的標籤切換至目標分類。
     async function processCommand(targetText, point = currentMousePos, rangeBlock = null) {
         if (isDisabledPage()) return;
+        ensureFastLabelRedraw();
         // 滑鼠在波形上時改以標籤列上同一 x 的位置處理。
         point = toLabelRowPoint(point, rangeBlock);
         const lockedX = point.x;
@@ -1076,6 +1168,12 @@
 
             if (!targetEl) break;
 
+            // 既有標籤：預設 typeIdx 後點一次直接改為目標類型（見 doLockedClick）。
+            // 沒有標籤（點標籤列新增）時網站先新增 N，之後的點擊再直接改為目標類型。
+            if (targetEl.classList.contains('annoText')) {
+                doLockedClick(targetEl, clickX, clickY, targetText);
+                break;
+            }
             doLockedClick(targetEl, clickX, clickY);
 
             // 若網站重畫尚未完成，可啟用下一行等待後再點擊。
