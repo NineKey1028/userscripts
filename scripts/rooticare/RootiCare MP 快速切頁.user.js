@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RootiCare MP 快速切頁
 // @namespace    https://editoreu.rooticare.com/
-// @version      1.7.3
+// @version      1.7.4
 // @description  在 MP 分頁邊界以 Q / E 切換相鄰 type，A / D 直接切換上一個 / 下一個 type；Ctrl + E 配合網頁原生功能快速往下選中 type。
 // @author       Alex
 // @homepageURL  https://github.com/NineKey1028/userscripts/tree/main/scripts/rooticare
@@ -24,6 +24,7 @@
 // 右側跨頁合計選取多張縮圖時，腳本不切換 type；在輸入框中打字、開著 Morphology Player 等彈出視窗
 // 或資料載入中時不處理快捷鍵。首尾頁以 MP 縮圖清單的分頁判斷，切換 type 後不再讓網站同時換頁。
 // 剛換頁、該頁波形還沒載入完成時按首尾頁的 Q / E 或 A / D，會在載入完成後自動切換 type。
+// 個別縮圖的中心心搏標籤被刪除或移動過（標籤對不上）時，只要網站沒有在載入、其餘縮圖都對得上，就視為已載入，不會卡住。
 // 網站快速連續換頁時，下一次換頁會等上一頁載入完成才執行（最多 0.8 秒），避免網站讀錯資料而卡住；
 // 換頁被延後時，F12 Console 會顯示「[MP 快速切頁]」紀錄，包含等待時間與哪張縮圖未載入。
 // 若仍發生（例如載入中點選左側 type），腳本會自動重新載入目前頁，未儲存的修改會保留。
@@ -88,26 +89,37 @@
     // 網站換頁時會先換縮圖清單，波形與標籤稍後才從快取讀回；讀回時以當下清單長度填入資料，
     // 若這段期間切換 type 讓清單變長，網站會讀到不存在的資料而報錯（reading 'waveformData'）。
     // Morphology 縮圖標籤以絕對取樣索引為鍵，每張縮圖的標籤都含有該 segment 的索引時才算載入完成。
+    // 但中心心搏的標籤被刪除或移動過時（例如改成雜訊、重新標註），那張縮圖的標籤本來就不含該索引，
+    // 會一直判為未載入而卡住（Q / E / A / D 等 3 秒後放棄）。因此標籤都已讀回、只是部分縮圖對不上索引時：
+    // 網站仍在載入，或對不上的張數不少於對得上的（多半是上一頁的舊標籤還沒換掉），才算未載入；其餘視為已載入。
     // 模型不可用時視為已載入，沿用原本的判斷。
     function pageDataReady(scope) {
         return !pageDataProblem(scope);
     }
-    // 回傳第一張未載入縮圖的說明（供診斷紀錄）；全部載入完成時回傳空字串。
+    function siteLoading(scope) {
+        try { if (typeof scope?.loading === 'function' && scope.loading()) return true; } catch (_) { /* 沿用旗標 */ }
+        return !!scope?.morphology?.loading?.segments;
+    }
+    // 回傳未載入的說明（供換頁延後的紀錄）；載入完成時回傳空字串。
     function pageDataProblem(scope) {
         const segments = scope?.morphology?.state?.currentSegments;
         const labels = scope?.morphology?.ecgEnlargedChart?.annoData;
         if (!Array.isArray(segments) || !Array.isArray(labels)) return '';
+        const misses = [];
         for (let i = 0; i < segments.length; i++) {
             const label = labels[i];
             if (Array.isArray(label)) continue;
             if (!label || typeof label !== 'object') {
                 return `第 ${i + 1}/${segments.length} 張縮圖沒有標籤資料（標籤共 ${labels.length} 筆）`;
             }
-            if (!Object.prototype.hasOwnProperty.call(label, segments[i]?.absoluteIndex)) {
-                return `第 ${i + 1}/${segments.length} 張縮圖的標籤不含心搏位置 ${segments[i]?.absoluteIndex}`;
-            }
+            if (!Object.prototype.hasOwnProperty.call(label, segments[i]?.absoluteIndex)) misses.push(i);
         }
-        return '';
+        if (!misses.length) return '';
+        const matched = segments.length - misses.length;
+        if (!siteLoading(scope) && misses.length < matched) return '';
+        const first = misses[0];
+        return `第 ${first + 1}/${segments.length} 張縮圖的標籤不含心搏位置 ${segments[first]?.absoluteIndex}`
+            + `（共 ${misses.length} 張對不上，對得上 ${matched} 張）`;
     }
 
     // 換頁被延後時在 Console 記下等待時間與原因，方便確認是否誤判為未載入。
