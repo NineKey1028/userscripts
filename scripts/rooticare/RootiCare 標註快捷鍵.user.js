@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RootiCare 標註快捷鍵
 // @namespace    https://editoreu.rooticare.com/
-// @version      1.71.0
+// @version      1.72.0
 // @description  以數字鍵與滑鼠中鍵新增、修改或刪除 V / S / N 標籤；支援區間篩選修改、早搏判讀、W / S 心電圖縮放與 A / D 半步切換時間。
 // @author       Alex
 // @homepageURL  https://github.com/NineKey1028/userscripts/tree/main/scripts/rooticare
@@ -87,6 +87,8 @@
  *                          （含排除後的結果）；卡片放在與原本清單同高的捲動區內，標題列（Salva 等按鈕）與工具列不會捲走；
  *                          卡片與網站原本相同（心電圖維持原本大小，格線為正方形），可照常修改標籤、選印、加星號、點時間開啟心電圖視窗；
  *                          為了讓修改標籤保持流暢，只有畫面附近的卡片會即時更新，遠處的卡片捲到附近時才補上最新的標籤；
+ *                          改標籤時（Alt＋數字、數字鍵、點擊）只重畫時間範圍包含該心搏的心電圖，其他心電圖不重畫（所有清單皆適用）；
+ *                          數字鍵／Alt＋數字點一次直接改為目標類型（S／V 改 N 不再經過刪除、連點 2～3 次）；
  *                          每張標題列加上燈號與分數：綠＝滿分、黃＝有扣分、紅＝零分；
  *                          右側評分欄：扣分的條件逐行列出原因與扣分，通過的條件縮成綠色小標籤（滑過看說明）；
  *                          條件：BPM 速度是否平均（RR 與中位數的差距）、標籤是否集中或有一段沒有標籤，
@@ -115,6 +117,8 @@
  *                          兩個按鈕互斥，再按一次還原；
  *                          切換過的顯示方式在重新整理（F5）或重開網頁前，之後開啟的捲動檢視都沿用；重新整理後回到顯示評分欄的樣式
  *                          （沒有評分的清單另外記住，預設為「選印範圍」，見下方 VEB／SVEB 等清單）
+ *                          「☰ 捲動檢視」按鈕的右半圓「每頁 50」（所有清單皆有，含下方 VEB／SVEB 等）：同樣進入捲動檢視，但每頁只放 50 張（張數多時較流暢），
+ *                          與 VEB／SVEB 相同以上方頁碼列換頁，燈號統計為本頁；Max HR sinus 的「尚未選印」空位只在第 1 頁
  *   沒有評分的清單（VEB／SVEB、Tachy／Brady／Pause、Event Tags、Specifics）  開啟捲動檢視時預設為「選印範圍」，按「還原心電圖」可關掉；
  *                          關掉（或切換到「放大 ECG」）後，到重新整理（F5）或重開網頁前，之後開啟的這些清單都沿用
  *   VEB／SVEB 清單（Isolated、Couplet、Triplet、Bigeminy、Trigeminy、VT、SVE run、SVT）  同樣有「☰ 捲動檢視」，但不評分：
@@ -935,13 +939,15 @@
 
     // 區間修改更新顯示文字後，原生 D3 點擊狀態 typeIdx 可能仍保留舊值。
     // 原生循環為 N / A（顯示 S）/ V / X（刪除），點擊前以顯示標籤同步。
+    const LABEL_TYPE_INDEX = { N: 0, S: 1, A: 1, V: 2, X: 3, '': 3 };
+    // 直接跳到目標類型（見 doLockedClick 的 target）時，這張標籤的 typeIdx 已預先設定，點擊時不再依顯示文字同步。
+    let presetLabel = null;
     function syncLabelClickState(el) {
         if (isDisabledPage()) return;
-        if (!el?.classList?.contains('annoText') || !el.closest(TARGET_BLOCK_SELECTOR)) return;
-        const indices = { N: 0, S: 1, A: 1, V: 2, X: 3, '': 3 };
+        if (!el?.classList?.contains('annoText') || !el.closest(TARGET_BLOCK_SELECTOR) || el === presetLabel) return;
         const text = el.textContent.trim();
-        if (Object.prototype.hasOwnProperty.call(indices, text)) {
-            el.setAttribute('typeIdx', String(indices[text]));
+        if (Object.prototype.hasOwnProperty.call(LABEL_TYPE_INDEX, text)) {
+            el.setAttribute('typeIdx', String(LABEL_TYPE_INDEX[text]));
         }
     }
 
@@ -951,9 +957,17 @@
     }, true);
 
     // 依序發送左鍵按下、放開與點擊事件。
-    function doLockedClick(el, x, y) {
+    // target：直接改為該類型（N／S／V／''）。網站點擊時把 typeIdx 加 1 當作新類型（N→A→V→X→N），
+    // 修改紀錄的原類型則取自標籤的 ogType（原始資料），與 typeIdx 無關；
+    // 因此預先把 typeIdx 設為目標的前一個，點一次即到位，不必逐次點擊（S／V 改 N 原本要經過刪除，點 2～3 次）。
+    function doLockedClick(el, x, y, target = null) {
         if (!el) return;
-        syncLabelClickState(el);
+        if (target !== null && el.classList?.contains('annoText') && LABEL_TYPE_INDEX[target] !== undefined) {
+            el.setAttribute('typeIdx', String((LABEL_TYPE_INDEX[target] + 3) % 4));
+            presetLabel = el;
+        } else {
+            syncLabelClickState(el);
+        }
         const opts = {
             bubbles: true,
             cancelable: true,
@@ -962,9 +976,13 @@
             clientX: x,
             clientY: y
         };
-        el.dispatchEvent(new MouseEvent('mousedown', opts));
-        el.dispatchEvent(new MouseEvent('mouseup', opts));
-        el.dispatchEvent(new MouseEvent('click', opts));
+        try {
+            el.dispatchEvent(new MouseEvent('mousedown', opts));
+            el.dispatchEvent(new MouseEvent('mouseup', opts));
+            el.dispatchEvent(new MouseEvent('click', opts));
+        } finally {
+            presetLabel = null;
+        }
     }
 
     // 發送原生方向鍵事件，沿用網站的縮放處理。
@@ -1025,9 +1043,85 @@
         return steps < 0 ? steps + sequence.length : steps;
     }
 
+    // 效能：網站每張心電圖（10 秒圖、選印範圍的 30 秒圖等）都監看同一份未儲存修改（af.ecgAnno.modifiedData），
+    // 改一個標籤時所有心電圖都清空重畫標籤層（每張約 4 ms；捲動檢視一頁 100 張時畫面附近約 26 張，合計約 110 ms，
+    // 實測一次修改由 160 ms 降到 50 ms）。修改紀錄每筆的第一欄是該心搏的時間（秒），
+    // 因此比對修改前後增加、減少或被取代的紀錄，全都不在這張心電圖的時間範圍（startTime 起 segSec 秒，前後各留 1 秒）內時，略過重畫
+    // （同一個標籤再改一次時網站會取代原本那筆紀錄，也只重畫相關的心電圖）。
+    // 第一次繪製、資料格式不符或無法判斷時間時照常重畫。
+    // 暫停中的卡片（捲動檢視的 $$rcSuspended）也一併處理：回到畫面附近時同樣只在需要時才重畫。
+    const FAST_REDRAW_MARGIN_SEC = 1;
+    const FAST_REDRAW_INTERVAL_MS = 200;
+    let fastRedrawAt = 0;
+    // 修改前後不同的紀錄（只在其中一邊出現的，含重複次數）。同一次變動各張心電圖都要比對，以內容為鍵快取一次結果。
+    let changedCache = { key: '', entries: [] };
+    function changedModifiedEntries(value, previous) {
+        const after = value.map(entry => JSON.stringify(entry));
+        const before = previous.map(entry => JSON.stringify(entry));
+        const key = `${before.join('\n')}\u0000${after.join('\n')}`;
+        if (changedCache.key === key) return changedCache.entries;
+        const count = new Map();
+        for (const text of before) count.set(text, (count.get(text) || 0) + 1);
+        const entries = [];
+        after.forEach((text, i) => {
+            const left = count.get(text) || 0;
+            if (left > 0) count.set(text, left - 1); else entries.push(value[i]);
+        });
+        for (const [text, left] of count) for (let i = 0; i < left; i++) entries.push(JSON.parse(text));
+        changedCache = { key, entries };
+        return entries;
+    }
+    function fastModifiedListener(original) {
+        return function (value, previous, scope) {
+            try {
+                const start = Number(scope?.startTime);
+                const length = Number(scope?.segSec);
+                // startTime 須為秒（不是毫秒），長度合理，才依時間判斷。
+                if (Array.isArray(value) && Array.isArray(previous) && value !== previous
+                    && Number.isFinite(start) && start > 0 && start < 1e11 && length > 0 && length <= 3600) {
+                    const changed = changedModifiedEntries(value, previous);
+                    const outside = changed.length > 0 && changed.every(entry => {
+                        const time = Number(entry?.[0]);
+                        return Number.isFinite(time)
+                            && (time < start - FAST_REDRAW_MARGIN_SEC || time > start + length + FAST_REDRAW_MARGIN_SEC);
+                    });
+                    if (outside) return undefined;
+                }
+            } catch (_) { /* 判斷失敗時照常重畫 */ }
+            return original.apply(this, arguments);
+        };
+    }
+    function ensureFastLabelRedraw(force = false) {
+        const now = performance.now();
+        if (!window.angular || (!force && now - fastRedrawAt < FAST_REDRAW_INTERVAL_MS)) return;
+        fastRedrawAt = now;
+        let root;
+        try { root = window.angular.element(document.body).injector()?.get('$rootScope'); } catch (_) { return; }
+        if (!root) return;
+        walkScope(root, scope => {
+            for (const list of [scope.$$watchers, scope.$$rcSuspended]) {
+                if (!Array.isArray(list)) continue;
+                for (const watcher of list) {
+                    if (String(watcher.exp) !== 'modifiedData' || watcher.rcFastRedraw || typeof watcher.fn !== 'function') continue;
+                    watcher.fn = fastModifiedListener(watcher.fn);
+                    watcher.rcFastRedraw = true;
+                }
+            }
+        });
+    }
+
+    // 按下 Alt（準備 Alt＋數字）或直接點標籤時先處理，第一次修改就生效。
+    document.addEventListener('keydown', event => {
+        if (event.key === 'Alt' && !event.repeat && !isDisabledPage()) ensureFastLabelRedraw(true);
+    }, true);
+    document.addEventListener('mousedown', event => {
+        if (!isDisabledPage() && event.isTrusted && event.target?.closest?.('.annoText, svg.ecgRMarker')) ensureFastLabelRedraw();
+    }, true);
+
     // 以模擬點擊將指定位置的標籤切換至目標分類。
     async function processCommand(targetText, point = currentMousePos, rangeBlock = null) {
         if (isDisabledPage()) return;
+        ensureFastLabelRedraw();
         // 滑鼠在波形上時改以標籤列上同一 x 的位置處理。
         point = toLabelRowPoint(point, rangeBlock);
         const lockedX = point.x;
@@ -1074,6 +1168,12 @@
 
             if (!targetEl) break;
 
+            // 既有標籤：預設 typeIdx 後點一次直接改為目標類型（見 doLockedClick）。
+            // 沒有標籤（點標籤列新增）時網站先新增 N，之後的點擊再直接改為目標類型。
+            if (targetEl.classList.contains('annoText')) {
+                doLockedClick(targetEl, clickX, clickY, targetText);
+                break;
+            }
             doLockedClick(targetEl, clickX, clickY);
 
             // 若網站重畫尚未完成，可啟用下一行等待後再點擊。
@@ -5815,6 +5915,9 @@
     };
     const SCROLL_DIALOG_IDS = ['af-hr-dialog', 'af-rr-dialog', 'af-event-dialog'];
     const SCROLL_ALL_PER_PAGE = 100000; // 捲動檢視時的每頁張數（全部放在同一頁）
+    // 「每頁 50」：所有清單都可以每頁 50 張進入捲動檢視（HR／R-R 預設全部一頁、VEB／SVEB 等預設每頁 100 張），張數很多時較流暢；
+    // 與 VEB／SVEB 相同，以網站上方的頁碼列換頁。
+    const SCROLL_LIMIT_PER_PAGE = 50;
     const SCROLL_MIN_HEIGHT = 320; // 卡片捲動區的最小高度（瀏覽器視窗很矮時）
     const SCROLL_VIEW_BOTTOM_GAP = 16; // 清單視窗下緣與瀏覽器視窗底部的距離（px）
     const SCROLL_LIVE_MARGIN = '1200px 0px'; // 捲動區上下這個範圍內的卡片才參與網站的更新（其餘暫停，見 suspendScrollCard）
@@ -6104,6 +6207,11 @@
             border-radius:11px; background:#f4f9e8; color:#4f6b1a; font-family:inherit; font-weight:600; font-size:12px; line-height:20px;
             cursor:pointer; vertical-align:middle; box-shadow:0 1px 3px rgba(0,0,0,.12); transition:background .15s, color .15s; }
         .rc-scroll-open:hover, .rc-scroll-open.is-on { background:#5b7d1a; border-color:#5b7d1a; color:#fff; }
+        .rc-scroll-open[hidden] { display:none; }
+        /* 「☰ 捲動檢視」與「每頁 50」合成一顆膠囊：左半圓為捲動檢視、右半圓為每頁 50，中間以細線分隔；
+           捲動檢視中只剩「☰ 返回分頁」（is-split 拿掉，恢復完整圓角） */
+        .rc-scroll-open.is-split { margin-right:0; padding-right:8px; border-right-width:0; border-radius:11px 0 0 11px; }
+        .rc-scroll-open.rc-scroll-limit { margin-left:0; padding:0 9px 0 7px; border-left:1px solid #b9c6a0; border-radius:0 11px 11px 0; }
         /* 捲動檢視：網站清單改為單頁、一欄，卡片放在固定高度的捲動區內（高度與原本的清單相同），標題列與工具列不會捲走；
            Minimap 固定在畫面右側，清單右邊留出它的寬度。頁碼列、頁數拉條與選印圓點不需要；捲動區上緣移到 VEB／Misura 下方（見 openScrollView）；
            捲軸位置預先保留，心電圖寬度不會因出現捲軸而被切掉 */
@@ -6151,8 +6259,9 @@
            「選印 N 張」（選印清單）與「快速選印」 */
         .ngdialog.rc-scroll-mode:not(.rc-scroll-paged) :is(pagination-event-bar, .pagination-range, .rc-print-panel, .rc-print-links, .rc-print-jumps, .rc-print-actions) { display:none !important; }
         .ngdialog.rc-scroll-mode:not(.rc-scroll-paged) ul.pagination { display:none !important; }
-        /* VEB／SVEB 清單分頁捲動（每頁 SCROLL_EVENT_PER_PAGE 張）：保留上方頁碼列換頁，下方的頁碼列不需要 */
-        .ngdialog.rc-scroll-mode.rc-scroll-paged .content-blk ~ .pagination-blk { display:none !important; }
+        /* VEB／SVEB 清單分頁捲動（每頁 SCROLL_EVENT_PER_PAGE 張）與 HR／R-R 的「每頁 50」：保留上方頁碼列換頁，下方的頁碼列不需要；
+           清單沒有上方頁碼列時（rc-scroll-keep-bottom，見 keepScrollPager）保留下方的頁碼列 */
+        .ngdialog.rc-scroll-mode.rc-scroll-paged:not(.rc-scroll-keep-bottom) .content-blk ~ .pagination-blk { display:none !important; }
         /* 不評分的清單：Minimap 為灰色，已選印的改為綠色 */
         .rc-scroll-map-cell.is-plain.is-printed { background:#8fb43a; }
         .rc-scroll-panel.is-plain .rc-scroll-next { display:none; }
@@ -6380,18 +6489,20 @@
         for (let i = 0; i < flat.length; i += perPage) pages.push(flat.slice(i, i + perPage));
         return pages.length ? pages : [[]];
     }
-    function openScrollView(ctx) {
+    // limit：每頁張數上限（「每頁 50」按鈕），0 表示依清單預設。
+    function openScrollView(ctx, limit = 0) {
         if (scrollView) closeScrollView();
         if (!ctx.root) return;
         const pagination = ctx.ed.pagination;
         const flat = ctx.ed.pageData.flat();
         const perPage = Number(pagination.itemsPerPage) || 6;
-        // scrollPer：捲動檢視的每頁張數（HR／R-R 全部一頁；VEB／SVEB 每頁 SCROLL_EVENT_PER_PAGE 張）；active 為目前這頁內的索引。
-        const scrollPer = ctx.config.perPage || SCROLL_ALL_PER_PAGE;
+        // scrollPer：捲動檢視的每頁張數（HR／R-R 全部一頁或每頁 SCROLL_LIMIT_PER_PAGE 張；VEB／SVEB 每頁 SCROLL_EVENT_PER_PAGE 張）；
+        // active 為目前這頁內的索引。
+        const scrollPer = limit || ctx.config.perPage || SCROLL_ALL_PER_PAGE;
         const absolute = Math.max(0, (Number(pagination.currentPage) - 1) * perPage);
         const startPage = Math.floor(absolute / scrollPer) + 1;
         const view = { ctx, saved: { perPage }, entries: new Map(), active: absolute - (startPage - 1) * scrollPer,
-            scored: ctx.config.score !== false, perPage: scrollPer, page: startPage,
+            scored: ctx.config.score !== false, perPage: scrollPer, page: startPage, limited: !!limit,
             // bpmMap：Minimap 為格狀、每格顯示這張的 BPM（見 scrollMapValue、layoutScrollMap）；所有清單都是。
             bpmMap: true, ectopicMods: scrollModSignature(ctx.af), hrValues: null,
             panel: null, map: null, mapView: null, cells: [], count: 0, modSignature: scrollModSignature(ctx.af), timer: null, loadJob: null,
@@ -6403,6 +6514,7 @@
         view.dialogBox = ctx.root.querySelector('.ngdialog-content') || ctx.dialog;
         // 先改成一欄再換頁：網站依卡片當時的寬度畫心電圖。
         ctx.root.classList.add('rc-scroll-mode');
+        // 分頁捲動（VEB／SVEB、每頁 50）：與 VEB／SVEB 相同，以網站上方的頁碼列換頁。
         ctx.root.classList.toggle('rc-scroll-paged', scrollPer < SCROLL_ALL_PER_PAGE);
         alignScrollTop(view);
         ctx.root.scrollTop = 0;
@@ -6558,7 +6670,7 @@
         ctx.root.removeEventListener('click', view.onPrintJump, true);
         window.removeEventListener('resize', view.onResize);
         view.panel.remove();
-        ctx.root.classList.remove('rc-scroll-mode', 'rc-scroll-paged', 'rc-scroll-zoomed', 'rc-scroll-context');
+        ctx.root.classList.remove('rc-scroll-mode', 'rc-scroll-paged', 'rc-scroll-keep-bottom','rc-scroll-zoomed', 'rc-scroll-context');
         for (const box of ctx.dialog.querySelectorAll('.rc-scroll-ctx, .rc-scroll-wide')) clearScrollContextBox(box);
         for (const node of ctx.dialog.querySelectorAll('.rc-scroll-badge, .rc-scroll-side, .rc-scroll-ctx, .rc-scroll-wide')) node.remove();
         for (const node of ctx.dialog.querySelectorAll('.rc-scroll-active')) node.classList.remove('rc-scroll-active');
@@ -6608,6 +6720,7 @@
             view.active = 0;
             view.content.scrollTop = 0;
         }
+        keepScrollPager(view);
         alignScrollTop(view);
         fitScrollHeight(view);
         updateScrollZoom(view);
@@ -7292,7 +7405,8 @@
         if (scrollView !== view || !view.ctx.config.blankFirst) return;
         // 已選印：報告紀錄有選印時間，或網站已把選印的那張（勾選）放在第一張。
         const printed = Number(view.ctx.config.printed(view.ctx.af)) > 0 || !!(cards[0] && scrollCardData(cards[0])?.selectedEvent);
-        const show = !printed && cards.length > 0 && !view.printOnly;
+        // 每頁 50：空位只放在第 1 頁（選印的那張加在整份清單最前面）。
+        const show = !printed && cards.length > 0 && !view.printOnly && view.page === 1;
         if (!show) {
             if (view.blank) {
                 const blank = view.blank;
@@ -7871,6 +7985,13 @@
         if (page !== current) setScrollPages(ctx, ctx.ed.pageData, view.perPage, page);
         view.itemJump = { time, at: performance.now() };
     }
+    // 分頁捲動時隱藏下方的頁碼列、以上方的換頁；清單沒有看得到的上方頁碼列時（HR／R-R 清單可能只有下方的），保留下方的。
+    function keepScrollPager(view) {
+        const root = view.ctx.root;
+        if (!root.classList.contains('rc-scroll-paged') || root.classList.contains('rc-scroll-keep-bottom')) return;
+        const visible = [...view.ctx.dialog.querySelectorAll('ul.pagination')].some(list => list.getClientRects().length > 0);
+        if (!visible) root.classList.add('rc-scroll-keep-bottom');
+    }
     function jumpNextGreen(view) {
         if (!view.scored) return;
         const order = [...Array(view.count).keys()];
@@ -7905,10 +8026,14 @@
             const light = scrollEntryLight(view.entries.get(time));
             if (light) counts[light]++; else waiting++;
         }
+        // 每頁 50：燈號為本頁的統計，另列本頁範圍與全部張數。
+        const total = view.ctx.ed.pagination?.totalItems ?? view.count;
+        const from = (view.page - 1) * view.perPage;
+        const range = view.limited && total > view.count ? `<span>本頁 ${view.count ? from + 1 : 0}–${from + view.count}／共 ${total}</span>` : '';
         const html = `<span><span class="rc-scroll-dot is-green"></span>${counts.green}</span>`
             + `<span><span class="rc-scroll-dot is-yellow"></span>${counts.yellow}</span>`
             + `<span><span class="rc-scroll-dot is-red"></span>${counts.red}</span>`
-            + `<span>共 ${view.count} 張${waiting ? `・評分中 ${view.count - waiting}/${view.count}` : ''}</span>`;
+            + `<span>${range ? '本頁' : '共'} ${view.count} 張${waiting ? `・評分中 ${view.count - waiting}/${view.count}` : ''}</span>` + range;
         const holder = view.panel.querySelector('.rc-scroll-counts');
         if (holder.innerHTML !== html) holder.innerHTML = html;
     }
@@ -8213,9 +8338,10 @@
             const dialog = document.getElementById(id);
             if (!dialog) continue;
             const ctx = getScrollListContext(dialog);
-            let button = dialog.querySelector('.rc-scroll-open');
+            let button = dialog.querySelector('.rc-scroll-open:not(.rc-scroll-limit)');
+            let limitButton = dialog.querySelector('.rc-scroll-limit');
             const toolbar = dialog.querySelector('.data-tool-blk .float-left');
-            if (!ctx || !toolbar) { button?.remove(); continue; }
+            if (!ctx || !toolbar) { button?.remove(); limitButton?.remove(); continue; }
             repairScrollPaging(ctx);
             if (!button) {
                 button = document.createElement('button');
@@ -8229,7 +8355,24 @@
                 });
                 toolbar.insertBefore(button, toolbar.querySelector('.rc-hr-af'));
             }
+            // 「每頁 50」（所有清單）：與「☰ 捲動檢視」合成一顆膠囊的右半圓，以每頁 50 張進入捲動檢視；
+            // 捲動檢視中只留下「☰ 返回分頁」。
+            if (!limitButton) {
+                limitButton = document.createElement('button');
+                limitButton.type = 'button';
+                limitButton.className = 'rc-scroll-open rc-scroll-limit';
+                limitButton.textContent = `每頁 ${SCROLL_LIMIT_PER_PAGE}`;
+                limitButton.title = `以捲動檢視開啟，每頁 ${SCROLL_LIMIT_PER_PAGE} 張（張數多時較流暢），以上方頁碼換頁`;
+                limitButton.addEventListener('click', event => {
+                    event.preventDefault(); event.stopPropagation();
+                    const current = getScrollListContext(dialog);
+                    if (current) openScrollView(current, SCROLL_LIMIT_PER_PAGE);
+                });
+                button.after(limitButton);
+            }
             const on = scrollView?.ctx.dialog === dialog;
+            limitButton.hidden = on;
+            button.classList.toggle('is-split', !on);
             const text = on ? '☰ 返回分頁' : `☰ 捲動檢視 ${ctx.ed.pageData.flat().length}`;
             if (button.textContent !== text) button.textContent = text;
             button.classList.toggle('is-on', on);
