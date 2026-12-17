@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RootiCare 標註快捷鍵 測試版
 // @namespace    https://editoreu.rooticare.com/
-// @version      1.72.2
+// @version      1.72.3
 // @description  【測試版：含早搏判讀】以數字鍵與滑鼠中鍵新增、修改或刪除 V / S / N 標籤；支援區間篩選修改、早搏判讀、W / S 心電圖縮放與 A / D 半步切換時間。
 // @author       Alex
 // @homepageURL  https://github.com/NineKey1028/userscripts/tree/main/scripts/rooticare
@@ -31,6 +31,7 @@
  *                        按在標籤列空白處或心電圖波形上會吸過最近的標籤；
  *                        開始後可放開 Alt，拖曳中按 1／2／3 改為 V／S／N，放開滑鼠一併送出
  *                        Shift 區間已選第一端點時，Alt+1/2/3 與 Alt 拖曳仍可使用（端點保留）
+ *   新增標籤後網站會讓後段一顆心搏上方的 RR／BPM 空白或算錯（儲存後才正常），腳本會自動補上正確數字
  *
  * 【區間】Shift+1/2/3/4 按兩次（起點、終點），可跨視窗；Esc 取消
  *   篩選修改  依 BPM、變動率、原標籤、前一個／後一個標籤、type（排除／限於 type 1,155）篩選後
@@ -1122,6 +1123,55 @@
     document.addEventListener('mousedown', event => {
         if (!isDisabledPage() && event.isTrusted && event.target?.closest?.('.annoText, svg.ecgRMarker')) ensureFastLabelRedraw();
     }, true);
+
+    // 修正網站問題：新增標籤（尚未儲存）後，心電圖上方某一顆心搏的 RR／BPM 會空白或顯示錯誤數字，儲存後才正常。
+    // 原因是網站畫 RR／BPM 時，以「上次儲存的標籤數」（annoData.length）當作最後一顆心搏的位置，
+    // 用心電圖結尾的距離另外計算；新增標籤後標籤變多，該位置落在中間的心搏上。
+    // 網站每次畫完（g.annoGroup 加入 .annoDuration）後，只要 RR 數字多於已儲存的標籤數，就以前一顆心搏重新計算那一格。
+    function fixAddedBeatDuration(svg) {
+        const scope = window.angular?.element(svg).isolateScope?.();
+        const base = scope?.annoData?.length;
+        const nodes = svg.querySelectorAll('g.annoGroup > text.annoDuration');
+        if (!(base > 0) || nodes.length <= base) return;
+        const node = nodes[base];
+        const index = node.__data__;
+        const previous = nodes[base - 1].__data__;
+        const rate = Number(scope.sampleRate || scope.posInfo?.sampleRate);
+        if (typeof index !== 'number' || typeof previous !== 'number' || !(index > previous) || !(rate > 0)) return;
+        const gap = index - previous;
+        const rr = String(Math.floor(gap * 1000 / rate));
+        const bpm = String(Math.round(60 * rate / gap));
+        const tspan = node.querySelector('tspan');
+        const current = [...node.childNodes].filter(child => child.nodeType === 3);
+        if (current.map(child => child.nodeValue).join('') === rr && (!tspan || tspan.textContent === bpm)) return;
+        for (const child of current) child.remove();
+        node.insertBefore(document.createTextNode(rr), tspan);
+        if (tspan) tspan.textContent = bpm;
+        // 位置與網站相同：以兩顆心搏中點（px）置中。
+        const center = Number(node.getAttribute('px'));
+        if (!Number.isFinite(center)) return;
+        let width;
+        try { width = node.getSubStringLength(0, rr.length); } catch (_) { width = rr.length * 4; }
+        node.setAttribute('x', center - width / 2);
+        if (tspan) {
+            let bpmWidth;
+            try { bpmWidth = tspan.getComputedTextLength(); } catch (_) { bpmWidth = bpm.length * 4.5; }
+            tspan.setAttribute('x', center - bpmWidth / 2);
+        }
+    }
+    new MutationObserver(records => {
+        let svgs = null;
+        for (const record of records) {
+            const target = record.target;
+            if (target.nodeType !== 1 || !target.classList.contains('annoGroup') || !record.addedNodes.length) continue;
+            const svg = target.ownerSVGElement;
+            if (svg?.classList.contains('ecgRMarker')) (svgs ||= new Set()).add(svg);
+        }
+        if (!svgs) return;
+        for (const svg of svgs) {
+            try { fixAddedBeatDuration(svg); } catch (_) { /* 維持網站原本的顯示 */ }
+        }
+    }).observe(document.body, { childList: true, subtree: true });
 
     // 以模擬點擊將指定位置的標籤切換至目標分類。
     async function processCommand(targetText, point = currentMousePos, rangeBlock = null) {
