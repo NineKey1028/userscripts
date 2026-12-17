@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RootiCare 標註快捷鍵
 // @namespace    https://editoreu.rooticare.com/
-// @version      1.72.3
+// @version      1.73.0
 // @description  以數字鍵與滑鼠中鍵新增、修改或刪除 V / S / N 標籤；支援區間篩選修改、早搏判讀、W / S 心電圖縮放與 A / D 半步切換時間。
 // @author       Alex
 // @homepageURL  https://github.com/NineKey1028/userscripts/tree/main/scripts/rooticare
@@ -136,6 +136,8 @@
  *                          選印的卡片（綠色、藍色；橘色強制選印除外）時間旁有「換一個」：依快速選印的規則換成另一張，換好後捲到換上的那張，
  *                          該張加黃框（出現時閃一下）並標「新選印」，Minimap 上黃框並標「新」；只標最近一次新增的選印
  *                          （換一個、快速選印、加選、點印表機圖示都算，同一次新增多張時一起標），再新增時原本的標示取消
+ *   VEB／SVEB 的「Manual」清單（編輯模式下，修改後尚未 Grouping 的心搏）  同樣有「☰ 捲動檢視」與「每頁 50」，操作與上方 VEB／SVEB 清單相同；
+ *                          Minimap 每格與 Isolated 一樣顯示這張心搏的 BPM（Manual VEB 看 V、Manual SVEB 看 S，改成其他標籤後顯示「無」）
  *   Tachycardia、Bradycardia、Pause（含 2–3／3–4／4–5／≥5 秒）清單  同樣有「☰ 捲動檢視」（不評分、每頁 100 張）；
  *                          編輯模式下（捲動檢視與一般分頁皆可）按住左鍵在心電圖上往下（或往上、橫向）拖曳，經過的卡片一次消除（Artifact），拖到捲動區上下緣會自動捲動，
  *                          按住時轉動滾輪也可捲動，捲到游標下的卡片同樣消除；按下後不會反白文字；
@@ -5968,6 +5970,8 @@
             // Event Tags 的卡片以 ECG（非 ecgData）畫心電圖、時間為 dataTime／tagTime，沒有「放大 ECG」（modes: 'context'）；
             // 「選印範圍」為選印區塊可選的整整 1 分鐘，點一下即移動選印區塊（見 SCROLL_TAG_CONTEXT）。
             ['tags', 'Event Tags'], ['specifics', 'Specifics'],
+            // VEB／SVEB 的「Manual」（編輯模式下，修改後尚未 Grouping 的心搏）：與 VEB／SVEB 清單同一個視窗（af-event-dialog）。
+            ['modifiedV', 'Manual VEB'], ['modifiedS', 'Manual SVEB'],
         ].map(([type, name]) => [type, { name, score: false, perPage: SCROLL_EVENT_PER_PAGE,
             // VEB／SVEB 清單另有「僅選印」篩選（Tachy／Brady／Pause 沒有）。
             printFilter: !/^(tachy|brady|pause)/.test(type), modes: type === 'tags' ? 'context' : true }])),
@@ -7879,6 +7883,8 @@
     // 事件的心搏已改成其他標籤（這張沒有該種早搏）時格子顯示「無」。
     // 清單的事件時間只記到整秒，事件的心搏實際落在其後 0～1 秒（偶爾稍多）：以事件時間＋0.5 秒為中心找最接近的同種早搏，
     // 事件時間前 1 秒至後 2 秒內優先；範圍內沒有時改用整張心電圖中最接近的那顆（只有整張都沒有才顯示「無」）。
+    // VEB／SVEB 的 Manual 清單每張是一顆修改過的心搏，Minimap 同樣顯示它的 BPM（Manual VEB 看 V、Manual SVEB 看 S）。
+    const SCROLL_MANUAL_BEAT = { modifiedV: 'V', modifiedS: 'S' };
     const SCROLL_ECTOPIC_CENTER = 0.5;
     const SCROLL_ECTOPIC_WINDOW = [-1, 2];
     const scrollEctopicCache = new WeakMap(); // 卡片資料 → { mods, result }：未儲存的修改沒變時不重算
@@ -7902,7 +7908,7 @@
                 return { index, kind: classOf(type), ms: gap ? Math.round(gap / rate * 1000) : null, bpm: gap ? Math.round(60 * rate / gap) : null };
             });
         // 只看這個清單的早搏種類（VEB Isolated 只看 V、SVEB Isolated 只看 S），另一種不列出、也不當成事件的心搏。
-        const target = QUICK_PRINT_TYPES[view.ctx.type]?.beat;
+        const target = QUICK_PRINT_TYPES[view.ctx.type]?.beat || SCROLL_MANUAL_BEAT[view.ctx.type];
         const ectopic = beats.filter(beat => beat.kind !== 'N' && (!target || beat.kind === target));
         // 事件本身的心搏：最接近事件時間的 V／S，再往前後延伸相連（中間沒有其他心搏）、同類的 V／S。
         const main = new Set();
@@ -7933,8 +7939,8 @@
     // Longest R-R 為最長 R-R 的秒數（小數兩位，評分讀到心電圖後才有）。Tachy／Brady／Pause、Event Tags、Specifics 沒有數字，只顯示選印顏色。
     function scrollMapValue(view, data, time, entry) {
         const { type } = view.ctx;
-        // VEB／SVEB 只有 Isolated 顯示數字；Couplet、Run 等其他子項目暫不顯示，只顯示選印顏色。
-        if (QUICK_PRINT_TYPES[type]?.kind === 'isolated') return data ? readScrollEctopic(view, data) : null;
+        // VEB／SVEB 只有 Isolated 與 Manual 顯示數字；Couplet、Run 等其他子項目暫不顯示，只顯示選印顏色。
+        if (QUICK_PRINT_TYPES[type]?.kind === 'isolated' || SCROLL_MANUAL_BEAT[type]) return data ? readScrollEctopic(view, data) : null;
         if (HR_VALUE_LISTS[type]) {
             const hr = view.hrValues?.get(time);
             return hr === undefined ? null : { cell: String(hr), kind: '', none: false, title: `清單 HR ${hr} bpm` };
