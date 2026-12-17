@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RootiCare 標註快捷鍵 測試版
 // @namespace    https://editoreu.rooticare.com/
-// @version      1.72.1
+// @version      1.72.2
 // @description  【測試版：含早搏判讀】以數字鍵與滑鼠中鍵新增、修改或刪除 V / S / N 標籤；支援區間篩選修改、早搏判讀、W / S 心電圖縮放與 A / D 半步切換時間。
 // @author       Alex
 // @homepageURL  https://github.com/NineKey1028/userscripts/tree/main/scripts/rooticare
@@ -41,7 +41,7 @@
  *            結尾按 1／2 把判為早搏的改為 V／S，按 3 把未判為早搏的改為 N；
  *            以近期正常心律為基準，早搏後的代償間歇與恢復期不會讓後面的心搏被連帶判為早搏
  *            Isolated、Couplet／Triplet、Bigeminy／Trigeminy、SVE run 皆適用；區間前後整段都是早搏時改用 N→N 或週期平均推算基準
- *   同時標為 AF  面板上勾選後，以 Shift + 1／2／3 完成區間時，兩端點視為正常與 AF 的交界一併標為 AF（與 AFib + 相同，需在編輯模式）：
+ *   同時標為 AF  只在「篩選修改」分頁（填補整理、早搏判讀沒有此選項）：面板上勾選後，以 Shift + 1／2／3 完成區間時，兩端點視為正常與 AF 的交界一併標為 AF（與 AFib + 相同，需在編輯模式）：
  *            AF 範圍直接以兩端點交給網站（不另外延伸）；Save 後自動把該段 AF 的 Start／End segment（與 AF 清單 ◀ ▶ 相同）設在交界後 6 秒，
  *            白色區塊（報告印出的 8 秒）正好涵蓋交界（AF 清單的分段要重新載入紀錄後才更新，Save 後重新整理頁面即自動完成）；
  *            開頭或結尾落在原有 AF 之中時，該端以原有 AF 為主（起訖與 Start／End segment 都維持原樣），只對準落在 AF 外的那一端；勾選時篩選修改的原標籤自動取消 V（可再勾回）；
@@ -1277,7 +1277,8 @@
         rangeHint.querySelector('[data-role="fill"]').style.display = open && rangeTool === 'fill' ? 'block' : 'none';
         rangeHint.querySelector('[data-role="ectopic"]').style.display = open && rangeTool === 'ectopic' ? 'block' : 'none';
         rangeHint.querySelector('[data-role="tabs"]').style.display = open ? 'flex' : 'none';
-        rangeHint.querySelector('[data-role="af-option"]').style.display = open ? 'block' : 'none';
+        // 「同時標為 AF」只用於篩選修改；填補整理、早搏判讀不顯示，也不標為 AF。
+        rangeHint.querySelector('[data-role="af-option"]').style.display = open && rangeTool === 'filter' ? 'block' : 'none';
         const help = rangeHint.querySelector('[data-role="help"]');
         help.textContent = (isRangeAFOnly() ? '在另一端按 Shift + 1／2／3，只標為 AF、不修改標籤' : RANGE_HELP[rangeTool])
             + '。按 1／2／3 切換分頁';
@@ -1465,7 +1466,11 @@
         if (!parent?.af || !Array.isArray(scope.modifiedData)) throw new Error('無法讀取標籤修改資料');
         if (parent.af.loading?.modified || parent.af.labelEditing?.edit || parent.af.labelEditing?.pauseEdit)
             throw new Error('請先結束原生 R-type／Pause 模式或等待儲存完成');
-        return { scope, parent, af: parent.af, index: Math.round(viewStart + fraction * rate * seconds),
+        const index = Math.round(viewStart + fraction * rate * seconds);
+        return { scope, parent, af: parent.af, index,
+            // 點擊位置的實際時間（秒）：這張心電圖畫面起點（viewStart）的時間就是 scope.startTime
+            // （心電圖視窗捲動時 startTime 與 shiftSec 一起增加，idxRange 不變），再加上與起點的取樣數差。
+            time: Number(scope.startTime) + (index - viewStart) / rate,
             rate, viewStart, startTime: Number(scope.startTime) + shift,
             modifiedData: scope.modifiedData,
             record: [parent.af._vendorId, parent.af._idNumber, parent.af._measureId].join('|') };
@@ -1843,11 +1848,11 @@
     // 只調 AF 範圍無法讓交界落在白色區塊；因此儲存後另外把該段 AF 的 Start／End segment 設在交界後
     // RANGE_AF_SEGMENT_SHIFT 秒（與在 AF 清單按 ◀ ▶ 調整相同，存在 eventRecordRange.af），交界落在白色區塊（前 10～2 秒）中央。
     const RANGE_AF_SEGMENT_SHIFT = 6;
-    // 由絕對取樣索引換算時間：紀錄起點（dataRange[0]）＋索引÷取樣率。
-    // 不用視窗的 startTime：心電圖視窗捲動後 startTime 已含 shiftSec，再加位移會晚 shiftSec 秒（20、30 秒不等）。
+    // 端點的時間：以點擊的那張心電圖自己的 startTime 為基準換算（見 getRangeContext 的 time）。
+    // 不用「紀錄起點（dataRange[0]）＋索引÷取樣率」：紀錄中有中斷或取樣率漂移時，索引與時間不是固定比例，
+    // 實測同一份紀錄各處偏差 1～4 秒不等（中斷越多偏差越大），AF 的起點、終點會與點擊位置不同。
     function rangeIndexTime(ctx) {
-        const origin = Number(ctx.af.record?.dataRange?.[0] ?? ctx.af.record?.startTimeInt);
-        return origin + ctx.index / ctx.rate;
+        return ctx.time;
     }
     function markRangeAF(first, last) {
         const af = first.af;
@@ -1992,8 +1997,9 @@
     // 頁面載入（或重新整理）後繼續未完成的待辦。
     setTimeout(startAFSegmentTimer, 3000);
     // 「同時標為 AF」與子選項「僅標為 AF」都勾選時，完成區間只標為 AF，不修改標籤。
+    // 只在篩選修改分頁有效。
     function isRangeAFOnly() {
-        return !!(rangeHint.querySelector('[data-role="mark-af"]')?.checked
+        return rangeTool === 'filter' && !!(rangeHint.querySelector('[data-role="mark-af"]')?.checked
             && rangeHint.querySelector('[data-role="af-only"]')?.checked);
     }
     // 勾選「同時標為 AF」時標記，回傳附加在結果提示的文字；標記失敗不影響已完成的標籤修改。
@@ -2346,11 +2352,10 @@
                 showRangeHint(`正在判讀早搏 → ${tag}…`);
                 const result = await applyEctopicRange(mode.first, context, tag, options);
                 rangeMode = null;
-                const afNote = markRangeAFNote(mode.first, context, tag);
                 const notes = [`判為早搏 ${result.premature} 顆`];
                 if (result.unknown) notes.push(`${result.unknown} 顆缺少參考 RR，未判讀`);
                 showRangeHint((result.changed ? `已修改 ${result.changed} 個標籤 → ${tag}` : '沒有需要變更的標籤')
-                    + ` · ${notes.join(' · ')}` + afNote + (result.changed || afNote.includes('已標為') ? ' · 尚未儲存' : ''));
+                    + ` · ${notes.join(' · ')}` + (result.changed ? ' · 尚未儲存' : ''));
                 return;
             }
             if (rangeTool === 'fill') {
@@ -2359,12 +2364,11 @@
                 showRangeHint(`正在填補整理 → ${tag}…`);
                 const result = await applyFillRange(mode.first, context, tag);
                 rangeMode = null;
-                const afNote = markRangeAFNote(mode.first, context, tag);
                 const notes = [`RR ${Math.round(result.targetRR / mode.first.rate * 1000)} ms`];
                 if (result.maxVariability > FILL_VARIABILITY) notes.push(`最大變動率 ${(result.maxVariability * 100).toFixed(1)}%，超過 12%`);
                 showRangeHint(result.added || result.removed
-                    ? `已補 ${result.added} 顆（${tag}）、刪除 ${result.removed} 顆 · ${notes.join(' · ')}${afNote} · 尚未儲存`
-                    : `兩錨點之間已符合，不需修改 · ${notes.join(' · ')}${afNote}` + (afNote.includes('已標為') ? ' · 尚未儲存' : ''));
+                    ? `已補 ${result.added} 顆（${tag}）、刪除 ${result.removed} 顆 · ${notes.join(' · ')} · 尚未儲存`
+                    : `兩錨點之間已符合，不需修改 · ${notes.join(' · ')}`);
                 return;
             }
             let filters;
