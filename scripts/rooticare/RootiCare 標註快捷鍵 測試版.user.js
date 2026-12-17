@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RootiCare 標註快捷鍵 測試版
 // @namespace    https://editoreu.rooticare.com/
-// @version      1.72.0
+// @version      1.72.1
 // @description  【測試版：含早搏判讀】以數字鍵與滑鼠中鍵新增、修改或刪除 V / S / N 標籤；支援區間篩選修改、早搏判讀、W / S 心電圖縮放與 A / D 半步切換時間。
 // @author       Alex
 // @homepageURL  https://github.com/NineKey1028/userscripts/tree/main/scripts/rooticare
@@ -1045,10 +1045,12 @@
 
     // 效能：網站每張心電圖（10 秒圖、選印範圍的 30 秒圖等）都監看同一份未儲存修改（af.ecgAnno.modifiedData），
     // 改一個標籤時所有心電圖都清空重畫標籤層（每張約 4 ms；捲動檢視一頁 100 張時畫面附近約 26 張，合計約 110 ms，
-    // 實測一次修改由 160 ms 降到 50 ms）。修改紀錄每筆的第一欄是該心搏的時間（秒），
-    // 因此比對修改前後增加、減少或被取代的紀錄，全都不在這張心電圖的時間範圍（startTime 起 segSec 秒，前後各留 1 秒）內時，略過重畫
+    // 實測一次修改由 160 ms 降到 50 ms）。修改紀錄每筆的第二欄是該心搏的絕對取樣索引，
+    // 因此比對修改前後增加、減少或被取代的紀錄，全都不在這張心電圖讀取的索引範圍（posInfo.idxRange，前後各留 1 秒）內時，略過重畫
     // （同一個標籤再改一次時網站會取代原本那筆紀錄，也只重畫相關的心電圖）。
-    // 第一次繪製、資料格式不符或無法判斷時間時照常重畫。
+    // 不用第一欄的時間判斷：心電圖視窗（dialogSwitch，有 shiftSec 位移）中 Shift 填補、Alt 拖曳寫入的時間與網站原生點擊不同，
+    // 會被誤判為範圍外而不重畫（標籤不顯示或跳回原位）；索引則不受位移影響。
+    // 第一次繪製、資料格式不符或無法判斷索引範圍時照常重畫。
     // 暫停中的卡片（捲動檢視的 $$rcSuspended）也一併處理：回到畫面附近時同樣只在需要時才重畫。
     const FAST_REDRAW_MARGIN_SEC = 1;
     const FAST_REDRAW_INTERVAL_MS = 200;
@@ -1074,16 +1076,19 @@
     function fastModifiedListener(original) {
         return function (value, previous, scope) {
             try {
-                const start = Number(scope?.startTime);
-                const length = Number(scope?.segSec);
-                // startTime 須為秒（不是毫秒），長度合理，才依時間判斷。
+                const range = scope?.posInfo?.idxRange;
+                const from = Number(range?.[0]);
+                const to = Number(range?.[1]);
+                const rate = Number(scope?.posInfo?.sampleRate || scope?.sampleRate);
+                // 索引範圍與取樣率都合理（最長 1 小時）時才依索引判斷。
                 if (Array.isArray(value) && Array.isArray(previous) && value !== previous
-                    && Number.isFinite(start) && start > 0 && start < 1e11 && length > 0 && length <= 3600) {
+                    && Number.isFinite(from) && Number.isFinite(to) && from >= 0 && to > from
+                    && rate > 0 && (to - from) / rate <= 3600) {
+                    const margin = FAST_REDRAW_MARGIN_SEC * rate;
                     const changed = changedModifiedEntries(value, previous);
                     const outside = changed.length > 0 && changed.every(entry => {
-                        const time = Number(entry?.[0]);
-                        return Number.isFinite(time)
-                            && (time < start - FAST_REDRAW_MARGIN_SEC || time > start + length + FAST_REDRAW_MARGIN_SEC);
+                        const index = Number(entry?.[1]);
+                        return Number.isFinite(index) && (index < from - margin || index > to + margin);
                     });
                     if (outside) return undefined;
                 }
