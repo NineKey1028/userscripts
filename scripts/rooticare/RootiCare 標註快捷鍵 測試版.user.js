@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RootiCare 標註快捷鍵 測試版
 // @namespace    https://editoreu.rooticare.com/
-// @version      1.73.1
+// @version      1.74.0
 // @description  【測試版：含早搏判讀】以數字鍵與滑鼠中鍵新增、修改或刪除 V / S / N 標籤；支援區間篩選修改、早搏判讀、W / S 心電圖縮放與 A / D 半步切換時間。
 // @author       Alex
 // @homepageURL  https://github.com/NineKey1028/userscripts/tree/main/scripts/rooticare
@@ -105,7 +105,7 @@
  *                          Longest R-R 的最長 R-R 內或兩端有雜訊再扣 40（暫停可能是雜訊造成或心搏被雜訊蓋住）；
  *                          只看報告印出的白色 8 秒，含未儲存的標籤修改；
  *                          右側 Minimap 為每列 3 格的格狀（寬度不變），每格顯示這張的數值：Min／Max HR、Max HR sinus 為清單 HR（卡片右上角的 HR），
- *                          Longest R-R 為最長 R-R 的秒數（小數兩位，評分後才出現）；底色為燈號、白字（綠：滿分、黃：有扣分、紅：零分，評分中為淺底灰字），
+ *                          Longest R-R 為最長 R-R 的秒數（小數兩位，評分後才出現）；底色為燈號、白字（綠：滿分、黃：61～99 分、橘：1～60 分、紅：零分，評分中為淺底灰字），
  *                          100 以上粗體，報告選印的那張加深色外框，金色圓點＝星號，畫面中看得到的卡片以藍框逐格標出；
  *                          左側為編號刻度；張數多時 Minimap 跟著清單捲動；點格子跳到該張，
  *                          點空白處或拖曳可捲動，在 Minimap 上滾動滾輪即捲動清單；「返回分頁」或 Esc 回到原本的分頁，停在目前這張所在的頁。
@@ -2514,7 +2514,25 @@
     function hiddenRecordKey(af) {
         return [af?._vendorId, af?._idNumber, af?._measureId].join('|');
     }
+    // 標籤修改儲存完成後一律重新讀取已儲存的修改：直接接在網站上傳標籤修改的 API（postAnnoModifiedData）之後。
+    // 原本只靠重畫時看到 af.loading.modified 由 true 變回 false，儲存期間畫面沒有重畫時會漏掉，
+    // 已儲存的刪除不被讀到，點紫色標記刪除並 Save 後，那顆隱藏心搏又以紫色出現（看起來刪不掉）。
+    function watchHiddenSaves() {
+        let api;
+        try { api = window.angular.element(document.body).injector()?.get('WppManager')?.Af; } catch (_) { return; }
+        const original = api?.postAnnoModifiedData;
+        if (typeof original !== 'function' || original.rcHiddenWatch) return;
+        const wrapped = function (...args) {
+            const result = original.apply(this, args);
+            const refresh = () => { hiddenSavedEdits.clear(); if (hiddenBeatsOn) scheduleHiddenBeats(); };
+            Promise.resolve(result).then(refresh, refresh);
+            return result;
+        };
+        wrapped.rcHiddenWatch = true;
+        api.postAnnoModifiedData = wrapped;
+    }
     function loadHiddenSavedEdits(af, force = false) {
+        watchHiddenSaves();
         const key = hiddenRecordKey(af);
         let entry = hiddenSavedEdits.get(key);
         if (entry && !force) return entry;
@@ -5969,7 +5987,7 @@
     // 清單標題列加入「☰ 捲動檢視」：把網站清單改成一頁（所有心電圖）、一欄，由第一張起往下連續排列。
     // 卡片仍是網站自己畫的，心電圖維持原本的寬高（格線為正方形，是判讀依據，不可拉寬），標籤編輯、選印與星號勾選框都與原本相同；
     // 標題列加上燈號與分數，右側多出的空間放評分欄（各條件的通過／扣分明細）；
-    // 每張依 SCROLL_CRITERIA 打分數（綠：滿分、黃：有扣分、紅：零分），右側 Minimap 列出所有燈號，點一下跳到該張。
+    // 每張依 SCROLL_CRITERIA 打分數（綠：滿分、黃：61～99 分、橘：1～60 分（扣分較多）、紅：零分），右側 Minimap 列出所有燈號，點一下跳到該張。
     // 清單內容取自目前的分頁資料（eventDialog.pageData），「排除 AF 時段」等排除後的結果也一併反映。
     const SCROLL_EVENT_PER_PAGE = 100; // VEB／SVEB 清單捲動檢視的每頁張數
     const SCROLL_VIEW_TYPES = {
@@ -6039,6 +6057,11 @@
         { id: 'noise', name: '雜訊', check: scoreNoise },
         { id: 'pauseNoise', name: '暫停雜訊', types: ['rr'], check: scorePauseNoise },
     ];
+    // 燈號：滿分綠、61～99 分黃、1～60 分橘（扣分較多，需特別留意）、0 分紅。
+    const SCROLL_ORANGE_MAX = 60;
+    function scrollScoreLight(score) {
+        return score >= 100 ? 'green' : score > SCROLL_ORANGE_MAX ? 'yellow' : score > 0 ? 'orange' : 'red';
+    }
     function scrollIntervals(beats) {
         const intervals = [];
         for (let i = 1; i < beats.length; i++) intervals.push(beats[i].offset - beats[i - 1].offset);
@@ -6285,7 +6308,7 @@
         const score = Math.max(0, 100 - results.reduce((sum, result) => sum + result.penalty, 0));
         // longest：Longest R-R 的最長 R-R（Minimap 顯示秒數，見 scrollMapValue）。
         const longest = type === 'rr' ? longestInterval(all, config.before) : null;
-        return { score, results, light: score >= 100 ? 'green' : score > 0 ? 'yellow' : 'red', avgBPM, listedHR, longest };
+        return { score, results, light: scrollScoreLight(score), avgBPM, listedHR, longest };
     }
 
     const scrollStyle = document.createElement('style');
@@ -6317,7 +6340,8 @@
             padding:8px 10px; box-sizing:border-box; overflow-y:auto; scrollbar-width:thin; border:1px solid #e1e6d6;
             border-left:4px solid #c4c9cc; border-radius:6px; background:#fafbf7; color:#4a555d; font-size:12px; line-height:1.35; }
         .rc-scroll-side.is-green { border-left-color:#3c9a5f; }
-        .rc-scroll-side.is-yellow { border-left-color:#e0a526; }
+        .rc-scroll-side.is-yellow { border-left-color:#f2b41d; }
+        .rc-scroll-side.is-orange { border-left-color:#e26a1b; }
         .rc-scroll-side.is-red { border-left-color:#c0392b; }
         .rc-scroll-side-head { display:flex; align-items:center; gap:8px; }
         .rc-scroll-side-head .rc-scroll-dot { width:14px; height:14px; }
@@ -6356,12 +6380,14 @@
             border-radius:9px; background:#eef0f1; color:#6b7780; font-size:11px; font-weight:600; line-height:18px; vertical-align:middle;
             white-space:nowrap; overflow:hidden; }
         .rc-scroll-badge.is-green { background:#e3f3e8; color:#2d7a4a; }
-        .rc-scroll-badge.is-yellow { background:#fbf0d4; color:#8a6410; }
+        .rc-scroll-badge.is-yellow { background:#fdf1cf; color:#8a6410; }
+        .rc-scroll-badge.is-orange { background:#fde4d2; color:#a3460c; }
         .rc-scroll-badge.is-red { background:#fbe3e0; color:#a8321f; }
         .rc-scroll-dot { display:inline-block; flex:0 0 auto; width:12px; height:12px; border-radius:50%; background:#c4c9cc;
             box-shadow:inset 0 0 0 1px rgba(0,0,0,.12); }
         .is-green > .rc-scroll-dot, .rc-scroll-dot.is-green { background:#3c9a5f; }
-        .is-yellow > .rc-scroll-dot, .rc-scroll-dot.is-yellow { background:#e0a526; }
+        .is-yellow > .rc-scroll-dot, .rc-scroll-dot.is-yellow { background:#f2b41d; }
+        .is-orange > .rc-scroll-dot, .rc-scroll-dot.is-orange { background:#e26a1b; }
         .is-red > .rc-scroll-dot, .rc-scroll-dot.is-red { background:#c0392b; }
         .rc-scroll-panel { position:fixed; top:${SCROLL_TOP_OFFSET}px; right:10px; bottom:10px; z-index:10001; width:${SCROLL_MAP_WIDTH}px;
             display:flex; flex-direction:column; gap:6px; padding:6px; box-sizing:border-box; border-radius:8px; background:#f3f5ee;
@@ -6431,7 +6457,8 @@
             justify-content:space-between; padding:0 3px; border-radius:3px; background:#c4c9cc; color:#fff; font-size:9px; font-weight:700;
             line-height:1; overflow:hidden; transition:filter .1s; }
         .rc-scroll-map-cell.is-green { background:#3c9a5f; }
-        .rc-scroll-map-cell.is-yellow { background:#e0a526; }
+        .rc-scroll-map-cell.is-yellow { background:#f2b41d; }
+        .rc-scroll-map-cell.is-orange { background:#e26a1b; }
         .rc-scroll-map-cell.is-red { background:#c0392b; }
         .rc-scroll-map-cell.is-printed { box-shadow:inset 3px 0 0 #1f3d05; }
         .rc-scroll-map-cell .rc-map-star { color:#ffe066; text-shadow:0 0 2px rgba(0,0,0,.6); }
@@ -6453,11 +6480,12 @@
         .rc-scroll-panel.is-bpm .rc-scroll-map-cell.is-V { color:#c0392b; }
         .rc-scroll-panel.is-bpm .rc-scroll-map-cell.is-S { color:#2f6fc0; }
         .rc-scroll-panel.is-bpm .rc-scroll-map-cell.is-none { color:#a3ab98; font-weight:400; }
-        /* 評分的清單（Min／Max HR、Max HR sinus、Longest R-R）：燈號為底色、白字（綠：滿分、黃：有扣分、紅：零分）；評分中為淺底灰字 */
+        /* 評分的清單（Min／Max HR、Max HR sinus、Longest R-R）：燈號為底色、白字（綠：滿分、黃：61～99 分、橘：1～60 分、紅：零分）；評分中為淺底灰字 */
         .rc-scroll-panel.is-bpm .rc-scroll-map-cell.is-green { background:#3c9a5f; color:#fff; box-shadow:none; }
-        .rc-scroll-panel.is-bpm .rc-scroll-map-cell.is-yellow { background:#e0a526; color:#fff; box-shadow:none; }
+        .rc-scroll-panel.is-bpm .rc-scroll-map-cell.is-yellow { background:#f2b41d; color:#fff; box-shadow:none; }
+        .rc-scroll-panel.is-bpm .rc-scroll-map-cell.is-orange { background:#e26a1b; color:#fff; box-shadow:none; }
         .rc-scroll-panel.is-bpm .rc-scroll-map-cell.is-red { background:#c0392b; color:#fff; box-shadow:none; }
-        .rc-scroll-panel.is-bpm:not(.is-plain) .rc-scroll-map-cell:not(.is-green):not(.is-yellow):not(.is-red) { color:#a3ab98; }
+        .rc-scroll-panel.is-bpm:not(.is-plain) .rc-scroll-map-cell:not(.is-green):not(.is-yellow):not(.is-orange):not(.is-red) { color:#a3ab98; }
         /* 報告選印的那張：燈號底色上加深色外框 */
         .rc-scroll-panel.is-bpm:not(.is-plain) .rc-scroll-map-cell.is-printed { box-shadow:inset 0 0 0 2px #1f3d05; }
         .rc-scroll-panel.is-bpm .rc-scroll-map-cell.is-printed { color:#fff; box-shadow:none; }
@@ -6466,9 +6494,9 @@
         /* 畫面中看得到的卡片（取代整列的藍框） */
         .rc-scroll-panel.is-bpm .rc-scroll-map-cell[data-seen] { box-shadow:inset 0 0 0 2px rgba(26,63,184,.6); }
         .rc-scroll-panel.is-bpm.is-plain .rc-scroll-map-cell[data-seen],
-        .rc-scroll-panel.is-bpm .rc-scroll-map-cell[data-seen]:not(.is-green):not(.is-yellow):not(.is-red) { background-color:#e3e9f8; }
+        .rc-scroll-panel.is-bpm .rc-scroll-map-cell[data-seen]:not(.is-green):not(.is-yellow):not(.is-orange):not(.is-red) { background-color:#e3e9f8; }
         /* 燈號底色上的藍框改為白色內框＋深藍外框，才看得出來 */
-        .rc-scroll-panel.is-bpm:not(.is-plain) .rc-scroll-map-cell[data-seen]:is(.is-green, .is-yellow, .is-red) {
+        .rc-scroll-panel.is-bpm:not(.is-plain) .rc-scroll-map-cell[data-seen]:is(.is-green, .is-yellow, .is-orange, .is-red) {
             box-shadow:inset 0 0 0 1px #fff, 0 0 0 1px #1a3fb8; }
         .rc-scroll-panel.is-bpm .rc-scroll-map-cell.is-small.is-starred::after { top:1px; right:1px; margin-top:0; width:3px; height:3px; }
         .rc-scroll-map-view { position:absolute; left:${SCROLL_MAP_GUTTER - 4}px; right:0; z-index:2; box-sizing:border-box;
@@ -8109,7 +8137,7 @@
             if (holder.innerHTML !== html) holder.innerHTML = html;
             return;
         }
-        const counts = { green: 0, yellow: 0, red: 0 };
+        const counts = { green: 0, yellow: 0, orange: 0, red: 0 };
         let waiting = 0;
         for (const time of view.items || []) {
             const light = scrollEntryLight(view.entries.get(time));
@@ -8121,6 +8149,7 @@
         const range = view.limited && total > view.count ? `<span>本頁 ${view.count ? from + 1 : 0}–${from + view.count}／共 ${total}</span>` : '';
         const html = `<span><span class="rc-scroll-dot is-green"></span>${counts.green}</span>`
             + `<span><span class="rc-scroll-dot is-yellow"></span>${counts.yellow}</span>`
+            + `<span><span class="rc-scroll-dot is-orange"></span>${counts.orange}</span>`
             + `<span><span class="rc-scroll-dot is-red"></span>${counts.red}</span>`
             + `<span>${range ? '本頁' : '共'} ${view.count} 張${waiting ? `・評分中 ${view.count - waiting}/${view.count}` : ''}</span>` + range;
         const holder = view.panel.querySelector('.rc-scroll-counts');
