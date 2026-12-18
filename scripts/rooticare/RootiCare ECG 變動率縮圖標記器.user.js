@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RootiCare ECG 變動率縮圖標記器
 // @namespace    https://editoreu.rooticare.com/
-// @version      1.23.0
+// @version      1.23.1
 // @description  依變動率、BPM、彩色波形高度／寬度、與前一跳比較（高矮寬窄快慢）與波形方向標記 ECG 縮圖並同步標示 type；支援逐頁批次分類，以及含前一搏分類篩選的 Morphology Player 自動修改；縮圖選取後按 6 快速打星號；可讓縮圖其他跳依分類上色。
 // @author       Alex
 // @homepageURL  https://github.com/NineKey1028/userscripts/tree/main/scripts/rooticare
@@ -1379,6 +1379,13 @@
 
     // 核對頁碼、項目數、載入旗標及每張縮圖的 segment / 波形 / 標籤 / 索引繫結。
     // 任一資料尚未同步時回傳 null；成功時附頁面簽章，供批次流程確認重畫穩定及分類後是否位移。
+    // 縮圖繫結的波形：網站為 waveformData（報告主導程）；「標註快捷鍵」以 Ctrl+1／2／3 切換主導程時，
+    // 縮圖改讀網站同時載入的 waveformData2（另一個導程）或 waveformData3（ch3）的同一格，也算同步完成。
+    // 量測一律讀縮圖實際顯示的波形（scope.ecgData），與畫面一致。
+    function isThumbnailWave(data, chart, i) {
+        if (!Array.isArray(data) || !data.length) return false;
+        return data === chart.waveformData[i] || data === chart.waveformData2?.[i] || data === chart.waveformData3?.[i];
+    }
     function readThumbnailPage(scope) {
         const model = scope?.morphology;
         const page = Number(model?.pagination?.currentPage);
@@ -1409,7 +1416,7 @@
                 || !chart.annoData[i] || typeof chart.annoData[i] !== 'object'
                 || (!Array.isArray(chart.annoData[i])
                     && !Object.prototype.hasOwnProperty.call(chart.annoData[i], segment.absoluteIndex))
-                || bound?.ecgData !== chart.waveformData[i] || bound?.annoData !== chart.annoData[i]
+                || !isThumbnailWave(bound?.ecgData, chart, i) || bound?.annoData !== chart.annoData[i]
                 || bound?.posInfo !== info || !wave.querySelector('circle.anno-dot.current')) return null;
             entries.push({ thumb: thumbs[i], segment, data, index: offset + i });
         }
