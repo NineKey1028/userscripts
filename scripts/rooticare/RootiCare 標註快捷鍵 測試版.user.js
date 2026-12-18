@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RootiCare 標註快捷鍵 測試版
 // @namespace    https://editoreu.rooticare.com/
-// @version      1.73.0
+// @version      1.73.1
 // @description  【測試版：含早搏判讀】以數字鍵與滑鼠中鍵新增、修改或刪除 V / S / N 標籤；支援區間篩選修改、早搏判讀、W / S 心電圖縮放與 A / D 半步切換時間。
 // @author       Alex
 // @homepageURL  https://github.com/NineKey1028/userscripts/tree/main/scripts/rooticare
@@ -1981,6 +1981,22 @@
     function startAFSegmentTimer() {
         if (!afSegmentTimer && readAFSegmentJobs().length) afSegmentTimer = setInterval(checkAFSegments, 1000);
     }
+    // AF 清單 Mid segment 下拉選單的第一項：與網站相同以 getHRStat（每分鐘）取得該段 AF 的 fastAvgHR，取第一筆 { tms, avgHR }。
+    async function fetchAFFastestHR(af, from, to) {
+        try {
+            const manager = window.angular.element(document.body).injector().get('WppManager');
+            const response = await manager.Af.getHRStat(af._vendorId, af._idNumber, af._measureId, 1, false, [{ from, to }]);
+            const data = response?.plain ? response.plain() : response;
+            const list = data?.[from]?.fastAvgHR;
+            const tms = Number(list?.[0]?.tms);
+            if (!Number.isFinite(tms) || tms < from || tms > to) return null;
+            // 網站開啟 AF 清單時也會存一份（afHRMap），之後開啟清單不必重新讀取。
+            af.afHRMap?.set?.(from, list);
+            return { tms, avgHR: list[0].avgHR };
+        } catch (_) {
+            return null;
+        }
+    }
     let afSegmentBusy = false;
     async function checkAFSegments() {
         if (afSegmentBusy) return;
@@ -2020,10 +2036,18 @@
                 const ownStart = !job.keepStart && Math.abs(episode.start - job.start) <= RANGE_AF_KEY_NEAR;
                 const ownEnd = !job.keepEnd && Math.abs(episode.end - job.end) <= RANGE_AF_END_NEAR;
                 const key = episode.start;
-                // 其餘 segment 沿用網站預設（adujustEventRange：起點、中點、終點）。
-                const saved = af.eventRecordRange.af?.[key];
+                // 其餘 segment 沿用網站預設。Mid segment 與網站在 AF 清單第一次開啟這段 AF 時相同：
+                // 下拉選單的第一項（getHRStat 的 fastAvgHR[0]，平均 HR 最快的時間）。
+                // 不能用 AF 的中點（adujustEventRange）：中點不在下拉選單的選項中，選單第一列會多出一條空白。
+                let saved = af.eventRecordRange.af?.[key];
+                let fastest = null;
+                if (!(Array.isArray(saved) && saved.length >= 3)) {
+                    fastest = await fetchAFFastestHR(af, key, episode.end);
+                    saved = af.eventRecordRange.af?.[key]; // 等待期間可能已被修改
+                }
                 const current = Array.isArray(saved) && saved.length >= 3
-                    ? [...saved] : [key, key + Math.ceil((episode.end - key) / 2), episode.end];
+                    ? [...saved] : [key, fastest ? fastest.tms : key + Math.ceil((episode.end - key) / 2), episode.end];
+                if (fastest && current[1] === fastest.tms && af.afHRData?.[key]) af.afHRData[key].maxAvgHR = fastest.avgHR;
                 if (ownStart) current[0] = job.junctions[0] + RANGE_AF_SEGMENT_SHIFT;
                 else if (job.keepStart?.seg != null) current[0] = job.keepStart.seg;
                 if (ownEnd) current[2] = job.junctions[1] + RANGE_AF_SEGMENT_SHIFT;
