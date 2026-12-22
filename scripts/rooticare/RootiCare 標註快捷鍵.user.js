@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RootiCare 標註快捷鍵
 // @namespace    https://editoreu.rooticare.com/
-// @version      1.74.0
+// @version      1.74.2
 // @description  以數字鍵與滑鼠中鍵新增、修改或刪除 V / S / N 標籤；支援區間篩選修改、早搏判讀、W / S 心電圖縮放與 A / D 半步切換時間。
 // @author       Alex
 // @homepageURL  https://github.com/NineKey1028/userscripts/tree/main/scripts/rooticare
@@ -1535,6 +1535,7 @@
         const beats = [...effective].filter(([index, type]) => Number.isFinite(index) && ['N', 'S', 'A', 'V'].includes(type))
             .sort((a, b) => a[0] - b[0]);
         const updates = [];
+        const edits = indexPending(pending);
         for (let i = 0; i < beats.length; i++) {
             const [index, type] = beats[i];
             if (index < start || index > end || normalize(type) === tag || !filters.sources.includes(normalize(type))) continue;
@@ -1565,7 +1566,7 @@
                 if ((filters.variability.min !== null && rate < filters.variability.min) ||
                     (filters.variability.max !== null && rate > filters.variability.max)) continue;
             }
-            const existing = pending.find(item => item[4] && item[1] === index);
+            const existing = edits.get(index);
             const original = existing ? existing[3] : data.anno[index] || type;
             const time = first.startTime + Math.floor((index - first.viewStart) / first.rate);
             updates.push([time, index, tag, original, 1]);
@@ -1623,10 +1624,13 @@
         const spacing = gap / count;
         const slots = [{ k: 0, index: a }];
         const kept = new Set();
+        let near = 0; // inner 依索引排序，各預期位置的 ±25% 範圍不重疊，由前往後掃一次即可
         for (let k = 1; k < count; k++) {
             const expected = a + k * spacing;
             let best = null;
-            for (const [index] of inner) {
+            while (near < inner.length && inner[near][0] < expected - spacing * 0.25) near++;
+            for (let i = near; i < inner.length && inner[i][0] <= expected + spacing * 0.25; i++) {
+                const index = inner[i][0];
                 if (kept.has(index) || Math.abs(index - expected) > spacing * 0.25) continue;
                 if (best === null || Math.abs(index - expected) < Math.abs(best - expected)) best = index;
             }
@@ -1655,23 +1659,83 @@
         return { targetRR, count, keep: [...kept], remove: inner.map(([index]) => index).filter(index => !kept.has(index)),
             add, maxVariability };
     }
+    // 核對兩端點屬於同一份報告且取樣率相同，回傳寫入時使用的端點：一律以剛點擊的第二端點為準。
+    // 趨勢圖要到另一天選第二端點時，須先收起第一端點的心電圖；網站此時會換掉未儲存修改陣列（ecgAnno.modifiedData），
+    // 第一端點的 scope 也已銷毀，因此第一端點只取索引與時間，不比對也不寫入它當時的陣列。
+    function getRangeBase(first, last) {
+        if (first.af !== last.af || first.record !== last.record) throw new Error('兩點必須屬於同一份報告');
+        if (first.rate !== last.rate) throw new Error('兩個視窗取樣率不同，請重新選取');
+        return last;
+    }
+    // 讀取區間內的標籤與形態分類。網站的 API 會連同整段波形一起回傳（每小時約 90 萬點），長時段的時間幾乎都花在這裡；
+    // 因此切成每段 RANGE_READ_CHUNK_SEC 秒、同時讀取 RANGE_READ_PARALLEL 段，只留標籤、不保留波形
+    // （實測 12 小時由 16～23 秒降為約 9 秒，標籤與單次讀取完全相同）。任何一段讀取失敗就整個中止，不會只修改一部分。
+    const RANGE_READ_CHUNK_SEC = 1800;
+    const RANGE_READ_PARALLEL = 6;
+    async function readRangeLabels(manager, base, start, end) {
+        const { af, rate } = base;
+        const size = Math.round(RANGE_READ_CHUNK_SEC * rate);
+        const chunks = [];
+        for (let from = start; from <= end; from += size) chunks.push([from, Math.min(end, from + size - 1)]);
+        // 最後一段太短時併入前一段，不多送一次請求。
+        if (chunks.length > 1 && chunks[chunks.length - 1][1] - chunks[chunks.length - 1][0] < size / 10) {
+            const [, to] = chunks.pop();
+            chunks[chunks.length - 1][1] = to;
+        }
+        const read = async ([from, to]) => {
+            const response = await manager.Af.getFilteredECGDataByIndexRange(
+                af._vendorId, af._idNumber, af._measureId, from, to,
+                base.startTime, af.record.ecgLeadMode, base.scope.channelSwitch || 1);
+            const data = response?.plain ? response.plain() : response;
+            // 範圍超出紀錄時伺服器回傳空的波形與標籤，不可當成「這段沒有標籤」。
+            if (!data?.anno || typeof data.anno !== 'object' || (Array.isArray(data.ecg) && !data.ecg.length))
+                throw new Error('區間標籤讀取失敗');
+            if (data.sampleRate && Number(data.sampleRate) !== rate) throw new Error('區間取樣率不一致');
+            return { anno: data.anno, morphologyType: data.morphologyType };
+        };
+        const result = { anno: {}, morphologyType: {} };
+        const message = rangeMessage.textContent;
+        let next = 0, done = 0, failed = false;
+        const worker = async () => {
+            while (next < chunks.length && !failed) {
+                if (rangeMode?.cancelled) throw new Error('已取消區間修改');
+                const chunk = chunks[next++];
+                try {
+                    // 分段後請求較多，單段失敗時重試一次。
+                    const part = await read(chunk).catch(() => read(chunk));
+                    Object.assign(result.anno, part.anno);
+                    Object.assign(result.morphologyType, part.morphologyType);
+                } catch (error) { failed = true; throw error; }
+                done++;
+                if (chunks.length > 1 && !failed && !rangeMode?.cancelled) rangeMessage.textContent = `${message} ${done}/${chunks.length}`;
+            }
+        };
+        await Promise.all(Array.from({ length: Math.min(RANGE_READ_PARALLEL, chunks.length) }, worker));
+        return result;
+    }
+    // 未儲存修改依索引建立對照表；長時段逐顆在陣列中搜尋會隨數量平方變慢。同一索引有多筆時取第一筆。
+    function indexPending(pending) {
+        const map = new Map();
+        for (const item of pending) if (item[4] && !map.has(item[1])) map.set(item[1], item);
+        return map;
+    }
+    // 取代未儲存修改中相同索引的紀錄。逐筆加入：一次展開十萬筆以上會超過函式參數上限。
+    function replacePending(pending, touched, updates) {
+        const kept = pending.filter(item => !(item[4] && touched.has(item[1])));
+        pending.length = 0;
+        for (const item of kept) pending.push(item);
+        for (const item of updates) pending.push(item);
+    }
     // 填補整理：區間內第一顆、最後一顆有效標籤為錨點且不修改；依開頭那顆的 RR 補滿、整理兩者之間的心搏。
     // 補上的標籤使用 tag；結果寫入未儲存修改，不自動儲存報告。
     async function applyFillRange(first, last, tag) {
-        if (first.af !== last.af || first.record !== last.record || first.modifiedData !== last.modifiedData)
-            throw new Error('兩點必須屬於同一份報告');
-        if (first.rate !== last.rate) throw new Error('兩個視窗取樣率不同，請重新選取');
+        const base = getRangeBase(first, last);
         const start = Math.min(first.index, last.index);
         const end = Math.max(first.index, last.index);
         const manager = window.angular.element(document.body).injector().get('WppManager');
-        const af = first.af;
-        const response = await manager.Af.getFilteredECGDataByIndexRange(
-            af._vendorId, af._idNumber, af._measureId, start, end,
-            first.startTime, af.record.ecgLeadMode, first.scope.channelSwitch || 1);
-        const data = response?.plain ? response.plain() : response;
-        if (!data?.anno || typeof data.anno !== 'object') throw new Error('區間標籤讀取失敗');
-        if (data.sampleRate && Number(data.sampleRate) !== first.rate) throw new Error('區間取樣率不一致');
-        const pending = first.modifiedData;
+        const af = base.af;
+        const data = await readRangeLabels(manager, base, start, end);
+        const pending = base.modifiedData;
         const isBeat = type => ['N', 'S', 'A', 'V'].includes(type);
         const effective = new Map(Object.entries(data.anno).map(([index, type]) => [Number(index), type]));
         for (const item of pending) {
@@ -1683,8 +1747,8 @@
         const a = inRange[0][0];
         const b = inRange[inRange.length - 1][0];
         await addPrecedingBeats(manager, af, effective, pending, a, 1);
-        if (isDisabledPage() || rangeMode?.cancelled || !first.parent || first.parent.$$destroyed ||
-            first.parent.af !== af || first.modifiedData !== af.ecgAnno.modifiedData)
+        if (isDisabledPage() || rangeMode?.cancelled || !base.parent || base.parent.$$destroyed ||
+            base.parent.af !== af || base.modifiedData !== af.ecgAnno.modifiedData)
             throw new Error('報告已切換，取消區間修改');
         for (const item of pending) if (item[4] && item[1] < start) effective.set(item[1], item[2]);
         const previous = [...effective].reduce((max, [index, type]) =>
@@ -1695,17 +1759,15 @@
         for (const index of plan.add) target.set(index, tag);
         const updates = [];
         const touched = new Set(target.keys());
+        const edits = indexPending(pending);
         for (const [index, type] of target) {
-            const existing = pending.find(item => item[4] && item[1] === index);
+            const existing = edits.get(index);
             const original = existing ? existing[3] : data.anno[index] || 'X';
             if (original === type) continue; // 與原始資料相同：只撤銷未儲存修改。
-            updates.push([first.startTime + Math.floor((index - first.viewStart) / first.rate), index, type, original, 1]);
+            updates.push([base.startTime + Math.floor((index - base.viewStart) / base.rate), index, type, original, 1]);
         }
-        first.parent.$apply(() => {
-            for (let i = pending.length - 1; i >= 0; i--) {
-                if (pending[i][4] && touched.has(pending[i][1])) pending.splice(i, 1);
-            }
-            pending.push(...updates);
+        base.parent.$apply(() => {
+            replacePending(pending, touched, updates);
         });
         return { added: plan.add.length, removed: plan.remove.length, targetRR: plan.targetRR,
             maxVariability: plan.maxVariability };
@@ -1798,63 +1860,46 @@
         return { sources, threshold };
     }
     async function applyEctopicRange(first, last, tag, options) {
-        if (first.af !== last.af || first.record !== last.record || first.modifiedData !== last.modifiedData)
-            throw new Error('兩點必須屬於同一份報告');
-        if (first.rate !== last.rate) throw new Error('兩個視窗取樣率不同，請重新選取');
+        const base = getRangeBase(first, last);
         const start = Math.min(first.index, last.index);
         const end = Math.max(first.index, last.index);
         const manager = window.angular.element(document.body).injector().get('WppManager');
-        const af = first.af;
-        const response = await manager.Af.getFilteredECGDataByIndexRange(
-            af._vendorId, af._idNumber, af._measureId, start, end,
-            first.startTime, af.record.ecgLeadMode, first.scope.channelSwitch || 1);
-        const data = response?.plain ? response.plain() : response;
-        if (!data?.anno || typeof data.anno !== 'object') throw new Error('區間標籤讀取失敗');
-        if (data.sampleRate && Number(data.sampleRate) !== first.rate) throw new Error('區間取樣率不一致');
-        const pending = first.modifiedData;
+        const af = base.af;
+        const data = await readRangeLabels(manager, base, start, end);
+        const pending = base.modifiedData;
         const effective = new Map(Object.entries(data.anno).map(([index, type]) => [Number(index), type]));
         // 開頭前多讀幾顆心搏，建立正常心律基準。
         const firstIndex = [...effective.keys()].reduce((min, index) =>
             Number.isFinite(index) && index >= start ? Math.min(min, index) : min, Infinity);
         if (Number.isFinite(firstIndex)) await addPrecedingBeats(manager, af, effective, pending, firstIndex, ECTOPIC_BASELINE_COUNT + 2);
-        if (isDisabledPage() || rangeMode?.cancelled || !first.parent || first.parent.$$destroyed ||
-            first.parent.af !== af || first.modifiedData !== af.ecgAnno.modifiedData)
+        if (isDisabledPage() || rangeMode?.cancelled || !base.parent || base.parent.$$destroyed ||
+            base.parent.af !== af || base.modifiedData !== af.ecgAnno.modifiedData)
             throw new Error('報告已切換，取消區間修改');
         for (const item of pending) if (item[4] && item[1] <= end) effective.set(item[1], item[2]);
         const beats = [...effective].filter(([index, type]) => Number.isFinite(index) && index <= end && ['N', 'S', 'A', 'V'].includes(type))
             .map(([index, type]) => [index, type === 'A' ? 'S' : type]).sort((a, b) => a[0] - b[0]);
         const plan = planEctopic(beats, start, end, options.sources, tag, options.threshold);
+        const edits = indexPending(pending);
         const updates = [...plan.changes].map(([index, type]) => {
-            const existing = pending.find(item => item[4] && item[1] === index);
+            const existing = edits.get(index);
             const original = existing ? existing[3] : data.anno[index] || type;
-            return [first.startTime + Math.floor((index - first.viewStart) / first.rate), index, type, original, 1];
+            return [base.startTime + Math.floor((index - base.viewStart) / base.rate), index, type, original, 1];
         });
-        first.parent.$apply(() => {
-            const indices = new Set(updates.map(item => item[1]));
-            for (let i = pending.length - 1; i >= 0; i--) {
-                if (pending[i][4] && indices.has(pending[i][1])) pending.splice(i, 1);
-            }
-            pending.push(...updates);
+        base.parent.$apply(() => {
+            replacePending(pending, new Set(updates.map(item => item[1])), updates);
         });
         return { changed: updates.length, premature: plan.premature, unknown: plan.unknown };
     }
-    // 核對兩端點屬於同一報告、同一修改陣列及相同取樣率，再讀取區間原始標籤。
+    // 核對兩端點屬於同一報告及相同取樣率（見 getRangeBase），再讀取區間原始標籤。
     // 有間隔條件時額外取得前一至兩個有效心搏；套用前再次核對報告，最後於 Angular $apply 更新未儲存資料。
     async function applyIndexRange(first, last, tag, filters) {
-        if (first.af !== last.af || first.record !== last.record || first.modifiedData !== last.modifiedData)
-            throw new Error('兩點必須屬於同一份報告');
-        if (first.rate !== last.rate) throw new Error('兩個視窗取樣率不同，請重新選取');
+        const base = getRangeBase(first, last);
         const start = Math.min(first.index, last.index);
         const end = Math.max(first.index, last.index);
         const manager = window.angular.element(document.body).injector().get('WppManager');
-        const af = first.af;
-        const response = await manager.Af.getFilteredECGDataByIndexRange(
-            af._vendorId, af._idNumber, af._measureId, start, end,
-            first.startTime, af.record.ecgLeadMode, first.scope.channelSwitch || 1);
-        const data = response?.plain ? response.plain() : response;
-        if (!data?.anno || typeof data.anno !== 'object') throw new Error('區間標籤讀取失敗');
-        if (data.sampleRate && Number(data.sampleRate) !== first.rate) throw new Error('區間取樣率不一致');
-        const pending = first.modifiedData;
+        const af = base.af;
+        const data = await readRangeLabels(manager, base, start, end);
+        const pending = base.modifiedData;
         const effective = new Map(Object.entries(data.anno).map(([index, type]) => [Number(index), type]));
         const needsIntervals = filters.enabled || filters.variability?.enabled || !!filters.previous;
         if (needsIntervals) {
@@ -1875,21 +1920,17 @@
             }
         }
         // 所有非同步讀取完成後，再確認報告與未儲存資料仍一致。
-        if (isDisabledPage() || rangeMode?.cancelled || !first.parent || first.parent.$$destroyed ||
-            first.parent.af !== af || first.modifiedData !== af.ecgAnno.modifiedData)
+        if (isDisabledPage() || rangeMode?.cancelled || !base.parent || base.parent.$$destroyed ||
+            base.parent.af !== af || base.modifiedData !== af.ecgAnno.modifiedData)
             throw new Error('報告已切換，取消區間修改');
         for (const item of pending) {
             // 結尾之後到後一顆心搏之間的未儲存修改（例如剛新增的標籤）也算在內。
             if (item[4] && item[1] <= followingEnd && (needsIntervals || item[1] >= start)) effective.set(item[1], item[2]);
         }
-        const updates = getRangeUpdates(effective, pending, data, first, start, end, tag, filters);
-        first.parent.$apply(() => {
-            const indices = new Set(updates.map(item => item[1]));
-            for (let i = pending.length - 1; i >= 0; i--) {
-                if (pending[i][4] && indices.has(pending[i][1])) pending.splice(i, 1);
-            }
+        const updates = getRangeUpdates(effective, pending, data, base, start, end, tag, filters);
+        base.parent.$apply(() => {
             // 與原始資料相同（例如刪除尚未儲存的新增標籤）：只撤銷未儲存修改。
-            pending.push(...updates.filter(item => item[2] !== item[3]));
+            replacePending(pending, new Set(updates.map(item => item[1])), updates.filter(item => item[2] !== item[3]));
         });
         return updates.length;
     }
@@ -1907,8 +1948,9 @@
         return ctx.time;
     }
     function markRangeAF(first, last) {
-        const af = first.af;
-        let host = first.parent;
+        const base = getRangeBase(first, last);
+        const af = base.af;
+        let host = base.parent; // 跨天選取時第一端點的 scope 已銷毀
         while (host && typeof host.selectedNewAFEvent !== 'function') host = host.$parent;
         if (!host || !af.afEditing) throw new Error('找不到網站的 AF 編輯功能');
         if (!af.ecgAnno?.editSwitch) throw new Error('需在編輯模式才能標為 AF');
