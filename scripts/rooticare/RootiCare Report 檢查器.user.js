@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         RootiCare Report 檢查器
 // @namespace    https://editoreu.rooticare.com/
-// @version      2.29.1
-// @description  檢查 Longest R-R 間隔、Min. / Max. / Max. sinus HR 與 ECG 平均心率、是否為全報告 ECG 平均最慢 / 最快、Longest R-R 與 ECG 最長間隔是否一致、Max. sinus 的 S / V 標籤、VT 心率範圍低於 100 bpm、Event Tags 間隔小於 1 分鐘（縮圖重疊），以及 Specifics Note / Summary 雙向一致性。
+// @version      2.30.0
+// @description  檢查 Longest R-R 間隔、Min. / Max. / Max. sinus HR 與 ECG 平均心率、是否為全報告 ECG 平均最慢 / 最快、Longest R-R 與 ECG 最長間隔是否一致、Max. sinus 的 S / V 標籤、VT 心率範圍低於 100 bpm、Event Tags 間隔小於 1 分鐘（縮圖重疊）、每日 AF 均為 100% 時 AF 與整體的 Min / Avg HR 是否一致，以及 Specifics Note / Summary 雙向一致性。
 // @author       Alex
 // @homepageURL  https://github.com/NineKey1028/userscripts/tree/main/scripts/rooticare
 // @supportURL   https://github.com/NineKey1028/userscripts/issues
@@ -17,11 +17,12 @@
 // ==/UserScript==
 
 // 使用教學：開啟 RootiCare Report 預覽，腳本會自動檢查報告並顯示異常提示。
-// 檢查項目：Longest R-R 與實際間隔、Min. / Max. / Max. sinus HR 與 ECG 平均、Min. / Max. / Max. sinus 是否為全報告平均最慢 / 最快、Longest R-R 與 ECG 最長間隔、Max. sinus 標籤、VT 心率範圍、Event Tags 間隔，以及 Specifics Note / Summary 雙向一致性。
+// 檢查項目：Longest R-R 與實際間隔、Min. / Max. / Max. sinus HR 與 ECG 平均、Min. / Max. / Max. sinus 是否為全報告平均最慢 / 最快、Longest R-R 與 ECG 最長間隔、Max. sinus 標籤、VT 心率範圍、Event Tags 間隔、全程 AF 的 Min / Avg HR，以及 Specifics Note / Summary 雙向一致性。
 // HR 平均：取 ECG 片段內各間隔顯示 BPM 的平均，與標題數字相差超過 toleranceBpm（±10）才提示。
 // 平均最快 / 最慢：其他 ECG 片段平均比 Min. HR 慢、或比 Max. HR / Max. sinus 快超過 toleranceBpm 才提示；Max. sinus 只與無 S / V 標籤、且非 AF 的片段比較（片段內有 AF 圖示即為 AF；沒有圖示時再以時間軸 AF 時段判斷，同標註快捷鍵）。
 // VT 提示條件：可讀取的 HR 範圍全部低於 100 bpm。
 // Event Tags：兩個 tag 時間相差不到 1 分鐘時，縮圖會重疊，於較晚的 tag 提示與前一個 tag 相隔幾秒。
+// 全程 AF：每日 AFib（含 End Buffer）比例均為 100% 時，Longest AFib 的 HR Range 下限與 Avg HR 應等於 GENERAL 的 Min. HR 與 Avg. HR，數字不同即提示；任一天未滿 100% 則不檢查。
 // 點擊提示旁的箭頭：跳至對應 ECG；R-R 與 Min. / Max. / Max. sinus 平均更慢 / 更快提示的時間按鈕可複製目標時間。
 // 報告內容更新後會重新檢查；提示供人工核對使用，不會修改報告內容。
 
@@ -50,6 +51,10 @@
             '[ng-repeat="pageData in af.printPartitionData.tagData track by $index"] [ng-repeat="arrData in pageData track by $index"]',
         ].join(', '),
         eventTagGapSeconds: 60,
+        // 全程 AF 檢查：每日 AFib 列、GENERAL 的 Avg. HR 數值格，以及 Longest AFib 卡片。
+        afDailyRowSelector: '[ng-repeat="data in af.afibForm track by $index"]',
+        overallAvgHRSelector: '.info-row > [ng-if="af.record.avgHR > 0"]',
+        longestAFSelector: '[ng-repeat="arrData in af.printDialog.longestAfTms track by $index"]',
         // Min. / Max. / Max. sinus HR 卡片；label 用於提示文字，toleranceBpm 為可容許的 ± 差距，
         // extreme 表示該值應為全報告 ECG 平均最慢（slowest）或最快（fastest），sinusOnly 只與無 S / V 標籤的片段比較。
         hrCards: [
@@ -447,6 +452,53 @@
         return findings;
     }
 
+    // 每日 AFib（含 End Buffer）比例均為 100% 時，全程皆為 AF，Longest AFib 的 Min / Avg HR 應與 GENERAL 相同。
+    // 任一天未滿 100%、沒有每日資料或數值無法讀取時略過。
+    function getFullAFHeartRateFindings(report) {
+        // 記錄天數不固定，但網站表格固定 9 列：天數較少時多餘的列沒有儲存格，須先排除；每列最後一格為比例。
+        const percentages = [...report.querySelectorAll(CONFIG.afDailyRowSelector)]
+            .map(row => [...row.querySelectorAll('.info-cell')].pop()?.textContent.trim())
+            .filter(text => text !== undefined);
+        if (!percentages.length || !percentages.every(text => /^100(?:[.,]0+)?\s*%$/.test(text))) return [];
+        // 天數較多時，超出表格的天數不會顯示，改由網站的每日資料以相同算式（AF 秒數 / 當日記錄秒數，取一位小數）判斷。
+        const dailyTags = getAFScope(report)?.dailyAFTags;
+        const hiddenDays = Array.isArray(dailyTags) ? dailyTags.slice(percentages.length) : [];
+        if (hiddenDays.some(day => day?.duration > 0 &&
+            !(Number((day.dailyDuration / day.duration * 100).toFixed(1)) >= 100))) return [];
+
+        const parseBpm = text => {
+            const match = (text || '').trim().match(/^(\d+(?:[.,]\d+)?)\s*bpm$/i);
+            return match ? Number(match[1].replace(',', '.')) : NaN;
+        };
+        // Min. HR 數值格沒有專屬屬性；以同一區塊的 Max. sinus 列定位，其前一列固定為 Min. HR。
+        const avgCell = report.querySelector(CONFIG.overallAvgHRSelector);
+        const minRow = avgCell?.closest('.record-blk')
+            ?.querySelector(`.info-row${CONFIG.maxSinusSelector}`)?.previousElementSibling;
+        const overallAvg = parseBpm(avgCell?.textContent);
+        const overallMin = parseBpm(minRow?.lastElementChild?.textContent);
+
+        // longestAfTms 另有不含標題的重複節點，取有標題且有 ECG 的卡片。
+        const card = [...report.querySelectorAll(CONFIG.longestAFSelector)]
+            .find(item => item.querySelector('.event-ecg-header-blk') && item.querySelector('.event-ecg-blk'));
+        if (!card) return [];
+        const values = [...card.querySelectorAll('.event-ecg-header-blk b')].map(item => item.textContent.trim());
+        const range = values
+            .map(text => text.match(/^(\d+(?:[.,]\d+)?)\s*[-–—]\s*\d+(?:[.,]\d+)?\s*bpm$/i))
+            .find(Boolean);
+        const afMin = range ? Number(range[1].replace(',', '.')) : NaN;
+        const afAvg = values.map(parseBpm).find(Number.isFinite) ?? NaN;
+
+        return [
+            { label: 'Min', reportLabel: 'Min. HR', af: afMin, overall: overallMin },
+            { label: 'Avg', reportLabel: 'Avg. HR', af: afAvg, overall: overallAvg },
+        ]
+            .filter(item => Number.isFinite(item.af) && Number.isFinite(item.overall) && item.af !== item.overall)
+            .map(item => ({
+                target: card.querySelector('.event-ecg-blk'),
+                message: `AF ${item.label} ${item.af} ≠ ${item.reportLabel} ${item.overall} bpm`,
+            }));
+    }
+
     // 依時間排序 Event Tags，相鄰兩個 tag 相差小於 eventTagGapSeconds 時，於較晚的 tag 提示。
     // 時間取自卡片 scope 的 arrData.tms（秒）；讀不到時間的卡片略過。編號取標題開頭數字，沒有時用排列順序。
     function getCloseEventTagFindings(report) {
@@ -789,9 +841,12 @@
             if (!specificsIndicators.some(current => current.element === item.element)) item.element.remove();
         });
 
-        // HR / Longest R-R 數值一致性：每筆不一致各一個提示，箭頭指向該 ECG。
+        // HR / Longest R-R 與全程 AF 的數值一致性：每筆不一致各一個提示，箭頭指向該 ECG。
         const previousHrIndicators = hrIndicators;
-        hrIndicators = getHeartRateMismatchFindings(report).map((finding, index) => {
+        hrIndicators = [
+            ...getHeartRateMismatchFindings(report),
+            ...getFullAFHeartRateFindings(report),
+        ].map((finding, index) => {
             // 平均更慢 / 更快的提示附時間按鈕，可複製該 ECG 時間；報告值與自身 ECG 不符的提示不附。
             const withTimestamp = finding.timestamp !== undefined;
             const element = ensureIndicator(`rooticare-report-checker-hr-indicator-${index}`, withTimestamp);
