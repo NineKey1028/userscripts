@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RootiCare 標註快捷鍵 測試版
 // @namespace    https://editoreu.rooticare.com/
-// @version      1.74.3
+// @version      1.74.4
 // @description  【測試版：含早搏判讀】以數字鍵與滑鼠中鍵新增、修改或刪除 V / S / N 標籤；支援區間篩選修改、早搏判讀、W / S 心電圖縮放與 A / D 半步切換時間。
 // @author       Alex
 // @homepageURL  https://github.com/NineKey1028/userscripts/tree/main/scripts/rooticare
@@ -35,7 +35,8 @@
  *
  * 【區間】Shift+1/2/3/4 按兩次（起點、終點），可跨視窗；Esc 取消
  *   篩選修改  依 BPM、變動率、原標籤、前一個／後一個標籤、type（排除／限於 type 1,155）篩選後
- *            改為 V / S / N（結尾按 Shift+1/2/3）或刪除（結尾按 Shift+4）
+ *            改為 V / S / N（結尾按 Shift+1/2/3）或刪除（結尾按 Shift+4）；
+ *            原標籤符合、但被其他條件排除的，完成訊息會顯示「略過 XX 顆」
  *   填補整理  在頭尾兩顆標籤外側各按一次，依開頭 RR 平均補滿中間心搏
  *            （頭尾不改；多刪少補，保留的維持原類型）
  *   早搏判讀  依 RR 變動率（預設超過 12%）判斷提早出現的心搏；只修改勾選的原標籤（預設 N、S）：
@@ -1530,15 +1531,18 @@
     // 以原始標籤加上未儲存修改後的有效分類，計算閉區間內需要變更的心搏。
     // A 正規化為 S 供篩選使用；BPM 與變動率由相鄰索引計算，缺前置心搏時不猜測。
     // 輸出沿用網站修改資料格式 [時間, 絕對索引, 目標分類, 原分類, 有效旗標]，保留最初分類供原生流程使用。
+    // skipped 為原標籤符合、但被 BPM／變動率／前後標籤／type 條件排除的顆數。
     function getRangeUpdates(effective, pending, data, first, start, end, tag, filters) {
         const normalize = type => type === 'A' ? 'S' : type;
         const beats = [...effective].filter(([index, type]) => Number.isFinite(index) && ['N', 'S', 'A', 'V'].includes(type))
             .sort((a, b) => a[0] - b[0]);
         const updates = [];
+        let candidates = 0;
         const edits = indexPending(pending);
         for (let i = 0; i < beats.length; i++) {
             const [index, type] = beats[i];
             if (index < start || index > end || normalize(type) === tag || !filters.sources.includes(normalize(type))) continue;
+            candidates++;
             if (filters.types) {
                 // 形態分類取自區間資料的 morphologyType；沒有分類的心搏（例如新增的標籤）不算在清單內。
                 const morph = data.morphologyType?.[index];
@@ -1571,7 +1575,7 @@
             const time = first.startTime + Math.floor((index - first.viewStart) / first.rate);
             updates.push([time, index, tag, original, 1]);
         }
-        return updates;
+        return { updates, skipped: candidates - updates.length };
     }
     // 由 cursor 往後讀取下一個有效心搏（N/S/A/V）寫入 effective，供「後一個標籤」條件使用；未儲存修改優先。
     // 網站的相鄰心搏 API：direction 1 為前一顆、0 為後一顆；只採用 cursor 之後的結果。回傳讀到的位置（沒有則為 null）。
@@ -1927,12 +1931,12 @@
             // 結尾之後到後一顆心搏之間的未儲存修改（例如剛新增的標籤）也算在內。
             if (item[4] && item[1] <= followingEnd && (needsIntervals || item[1] >= start)) effective.set(item[1], item[2]);
         }
-        const updates = getRangeUpdates(effective, pending, data, base, start, end, tag, filters);
+        const { updates, skipped } = getRangeUpdates(effective, pending, data, base, start, end, tag, filters);
         base.parent.$apply(() => {
             // 與原始資料相同（例如刪除尚未儲存的新增標籤）：只撤銷未儲存修改。
             replacePending(pending, new Set(updates.map(item => item[1])), updates.filter(item => item[2] !== item[3]));
         });
-        return updates.length;
+        return { count: updates.length, skipped };
     }
     // 區間同時標為 AF：與網站 ECG 上的「AFib +」相同，依序以起點、終點呼叫 selectedNewAFEvent，
     // 由網站合併到 afEditing.data（與既有 AF 重疊的一併合併），尚未儲存。需在編輯模式。
@@ -2496,12 +2500,12 @@
             rangeBusy = true;
             const action = tag === 'X' ? '刪除' : `→ ${tag}`;
             showRangeHint(`正在篩選區間標籤 ${action}…`);
-            const count = await applyIndexRange(mode.first, context, tag, filters);
+            const { count, skipped } = await applyIndexRange(mode.first, context, tag, filters);
             rangeMode = null;
             const afNote = markRangeAFNote(mode.first, context, tag);
             showRangeHint((!count ? '沒有符合條件且需要變更的標籤'
                 : tag === 'X' ? `已刪除 ${count} 個標籤` : `已修改 ${count} 個標籤 → ${tag}`)
-                + afNote + (count || afNote.includes('已標為') ? ' · 尚未儲存' : ''));
+                + (skipped ? ` · 略過 ${skipped} 顆` : '') + afNote + (count || afNote.includes('已標為') ? ' · 尚未儲存' : ''));
         } catch (error) {
             failed = true;
             const detail = error?.message || (error?.status ? `資料讀取失敗（HTTP ${error.status}）` : '區間修改失敗，請重新選取');
