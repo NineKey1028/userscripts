@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RootiCare 標註快捷鍵 測試版
 // @namespace    https://editoreu.rooticare.com/
-// @version      1.74.4
+// @version      1.76.2
 // @description  【測試版：含早搏判讀】以數字鍵與滑鼠中鍵新增、修改或刪除 V / S / N 標籤；支援區間篩選修改、早搏判讀、W / S 心電圖縮放與 A / D 半步切換時間。
 // @author       Alex
 // @homepageURL  https://github.com/NineKey1028/userscripts/tree/main/scripts/rooticare
@@ -54,6 +54,11 @@
  *
  * 【檢視】
  *   W / S   縮放（↑ / ↓）
+ *   Alt+W / Alt+S  調整並固定心電圖高度（Mac 為 Option）：換頁、開啟其他清單或心電圖視窗後仍維持；
+ *           固定後 W / S 只暫時調整，開啟其他心電圖時回到固定的高度；量測（PR）視窗不套用，以免影響報告
+ *           固定期間左下角持續顯示目前的倍率；調回 1.0 倍等於取消固定，提示消失
+ *   R       恢復原本的高度並取消固定（重新整理頁面也會恢復）
+ *           MP 頁面的 Alt+W / Alt+S / R 調整縮圖的波高，與 AF 頁面各自固定；換頁、切換 type 後仍維持，只改顯示
  *   Q / E   切換時間（← / →），縮放高度保持不變；滑鼠不必停在心電圖上
  *   A / D   以 Q / E 一半的距離切換時間（主畫面 30 秒、3 導程 10 秒、心電圖視窗 5 秒）；
  *           選印清單開啟時仍為切換上一張／下一張選印
@@ -189,7 +194,7 @@
  *                          視窗的 Save、Ctrl+S、按 X 後選 Yes 都與 Event Tag 清單的 Save 相同：一併儲存選印範圍、備註、刪除的虛擬標籤等；
  *                          視窗中改過 HR 時維持網站原本的 Save
  *
- * Morphology 頁面不提供以上功能。
+ * Morphology（MP）頁面只提供上面註明 MP 的功能（Ctrl+1／2／3 主導程、Alt+W／Alt+S／R 縮圖波高）。
  */
 
 (function() {
@@ -653,12 +658,21 @@
         return root;
     }
 
-    const leadBadge = document.createElement('div');
-    leadBadge.setAttribute('aria-live', 'polite');
-    leadBadge.style.cssText = 'display:none;position:fixed;left:10px;bottom:10px;z-index:2147482500;padding:4px 10px;'
-        + 'border-radius:12px;background:#526047;color:#fff;font:bold 13px/1.4 sans-serif;pointer-events:none;'
-        + 'box-shadow:0 1px 4px rgba(0,0,0,.3);';
-    document.body.appendChild(leadBadge);
+    // 左下角的常駐提示（主導程、固定的心電圖高度），同時顯示時上下排列。
+    const badgeStack = document.createElement('div');
+    badgeStack.style.cssText = 'position:fixed;left:10px;bottom:10px;z-index:2147482500;display:flex;flex-direction:column;'
+        + 'align-items:flex-start;gap:6px;pointer-events:none;';
+    document.body.appendChild(badgeStack);
+    function createBadge() {
+        const badge = document.createElement('div');
+        badge.setAttribute('aria-live', 'polite');
+        badge.style.cssText = 'display:none;padding:4px 10px;border-radius:12px;background:#526047;color:#fff;'
+            + 'font:bold 13px/1.4 sans-serif;box-shadow:0 1px 4px rgba(0,0,0,.3);';
+        badgeStack.appendChild(badge);
+        return badge;
+    }
+    const zoomBadge = createBadge();
+    const leadBadge = createBadge();
     const leadToast = document.createElement('div');
     leadToast.setAttribute('role', 'status');
     leadToast.style.cssText = 'display:none;position:fixed;left:50%;top:70px;transform:translateX(-50%);z-index:2147482500;'
@@ -716,6 +730,163 @@
         setMainLead(lead);
     }, true);
     // RC_MAIN_LEAD_END
+
+    // ── 固定心電圖高度（Alt+W／Alt+S，R 恢復）── RC_ZOOM_PIN_BEGIN
+    // 網站開啟清單、心電圖視窗或換時段時會把 af.hrChart.zoomScale 設回 1。固定後改為攔截這項設定：
+    // 網站設回 1 時改用固定的高度；W／S（方向鍵）仍可暫時調整，下次網站重設時回到固定的高度。
+    // 量測（PR）視窗的高度會隨量測結果存入報告，因此不套用固定高度，維持網站原本的行為。
+    // 不用 Ctrl：Ctrl+W 由瀏覽器保留（關閉分頁），Ctrl+S 是網站的 Save。只存在記憶體，重新整理後恢復。
+    let pinnedZoom = null;
+    let zoomKeyActive = false; // 正在處理方向鍵縮放（此時設為 1 是使用者調整，不是網站重設）
+    let zoomMeasuring = false; // 量測視窗開啟中
+    const zoomRawSetters = new WeakMap();
+    // 固定期間左下角持續顯示目前頁面固定的倍率（AF 與 MP 各自固定）。
+    function updateZoomBadge() {
+        const mp = isDisabledPage();
+        const zoom = mp ? mpPinnedZoom : pinnedZoom;
+        const show = zoom !== null;
+        const text = show ? `${mp ? '縮圖波高' : '心電圖高度'}固定 ${zoom.toFixed(1)} 倍（按 R 恢復）` : '';
+        if (zoomBadge.textContent !== text) zoomBadge.textContent = text;
+        const display = show ? 'block' : 'none';
+        if (zoomBadge.style.display !== display) zoomBadge.style.display = display;
+    }
+    // MP 縮圖：與清單是同一個 ecg-wave 元件，但網站沒有傳入 zoom-scale。未傳入的必要繫結不能由外部設值
+    // （Angular 會報 nonassign），因此在縮圖建立前把這項繫結改為選用，之後直接設定每張縮圖的倍率，由元件自己重畫。
+    let mpPinnedZoom = null;
+    let mpZoomBindingReady = false;
+    const mpZoomLocked = new WeakSet(); // 改為選用前就建立的縮圖，不能設值
+    const mpThumbs = () => [...document.querySelectorAll('[ecg-data]')]
+        .filter(element => element.getAttribute('ecg-data') === MP_THUMB_DATA);
+    function installMpZoomBinding() {
+        if (mpZoomBindingReady) return true;
+        let directive;
+        try { directive = getAngularInjector()?.get('ecgWaveDirective').find(item => item.scope?.zoomScale); }
+        catch (_) { return false; }
+        if (!directive) return false;
+        // 元件第一次使用時才由 scope 定義解析成 $$isolateBindings，兩者都要改。
+        if (directive.scope.zoomScale === '=') directive.scope.zoomScale = '=?';
+        const binding = directive.$$isolateBindings?.zoomScale;
+        if (binding && !binding.optional) {
+            binding.optional = true;
+            for (const element of mpThumbs()) mpZoomLocked.add(element);
+        }
+        mpZoomBindingReady = true;
+        return true;
+    }
+    // 腳本啟動時 Angular 可能尚未就緒，重試到成功為止（最多 30 秒）。
+    (function prepareMpZoom(tries) {
+        if (!installMpZoomBinding() && tries > 0) setTimeout(prepareMpZoom, 100, tries - 1);
+    })(300);
+    // 回傳是否有可調整的縮圖。
+    function applyMpZoom() {
+        const zoom = mpPinnedZoom ?? 1;
+        let applied = false;
+        for (const element of mpThumbs()) {
+            if (mpZoomLocked.has(element)) continue;
+            let scope;
+            try { scope = window.angular.element(element).isolateScope?.(); } catch (_) { continue; }
+            if (!scope) continue;
+            applied = true;
+            if ((scope.zoomScale ?? 1) !== zoom) scope.zoomScale = zoom;
+        }
+        return applied;
+    }
+    function adjustMpZoom(event, step) {
+        if (!step && mpPinnedZoom === null) return;
+        if (!mpThumbs().some(element => element.getClientRects().length > 0)) return;
+        const root = installZoomPinWatcher();
+        if (!root || !installMpZoomBinding()) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        if (!step && event.repeat) return;
+        const previous = mpPinnedZoom;
+        const next = step ? Math.max(0.1, Math.round(((previous ?? 1) + step) * 10) / 10) : 1;
+        mpPinnedZoom = next === 1 ? null : next; // 1 倍即原本高度，不算固定
+        if (!applyMpZoom()) {
+            mpPinnedZoom = previous;
+            showLeadToast('無法調整縮圖波高，請重新整理頁面後再試');
+            return;
+        }
+        root.$$phase ? root.$evalAsync() : root.$apply();
+        updateZoomBadge();
+        if (!step) showLeadToast('縮圖波高已恢復');
+    }
+    function installZoomPin() {
+        const chart = getDashboardScope()?.af?.hrChart;
+        if (!chart) return null;
+        if (zoomRawSetters.has(chart)) return chart;
+        let raw = Number(chart.zoomScale) || 1;
+        if (raw === 1 && pinnedZoom !== null) raw = pinnedZoom;
+        zoomRawSetters.set(chart, value => { raw = value; });
+        Object.defineProperty(chart, 'zoomScale', {
+            configurable: true, enumerable: true,
+            get: () => raw,
+            set: value => {
+                raw = value === 1 && pinnedZoom !== null && !zoomKeyActive && !zoomMeasuring ? pinnedZoom : value;
+            },
+        });
+        return chart;
+    }
+    // 站內換到另一份報告時網站會建立新的設定物件，固定中須重新攔截。
+    function installZoomPinWatcher() {
+        const root = getAngularInjector()?.get('$rootScope');
+        if (!root || root.rcZoomPinWatch) return root || null;
+        root.rcZoomPinWatch = root.$watch(() => {
+            if (pinnedZoom !== null) installZoomPin();
+            if (mpPinnedZoom !== null && isDisabledPage()) applyMpZoom();
+            if (pinnedZoom !== null || mpPinnedZoom !== null) updateZoomBadge();
+            return 0;
+        });
+        const isMeasureDialog = dialog => !!window.angular.element(dialog?.[0] || dialog)[0]?.querySelector?.('#af-pr-dialog');
+        root.$on('ngDialog.opened', (event, dialog) => {
+            if (!isMeasureDialog(dialog)) return;
+            zoomMeasuring = true;
+            if (pinnedZoom === null) return;
+            const af = getDashboardScope()?.af;
+            const chart = installZoomPin();
+            if (!chart) return;
+            zoomRawSetters.get(chart)(Number(af.PREditing?.selectedMeasurement?.zoomScale) || 1);
+            root.$evalAsync();
+        });
+        // 先於網站自己的處理執行：網站在量測視窗關閉時設回 1，此時應回到固定的高度。
+        for (const name of ['ngDialog.closing', 'ngDialog.closed']) {
+            root.$on(name, (event, dialog) => { if (isMeasureDialog(dialog)) zoomMeasuring = false; });
+        }
+        return root;
+    }
+    window.addEventListener('keydown', event => {
+        if (event.keyCode === 38 || event.keyCode === 40) {
+            zoomKeyActive = true;
+            setTimeout(() => { zoomKeyActive = false; }, 0);
+            return;
+        }
+        if (event.ctrlKey || event.metaKey || event.shiftKey || event.isComposing) return;
+        // Mac 的 Option+W／S 會輸出符號，以實體按鍵位置判斷。
+        const step = event.altKey ? { KeyW: 0.1, KeyS: -0.1 }[event.code] : undefined;
+        const reset = !event.altKey && event.code === 'KeyR';
+        if (!step && !reset) return;
+        const focused = document.activeElement;
+        // MP 的搜尋框有游標時仍可用 Alt+W／Alt+S（不會輸入文字）；R 是文字，留給搜尋框。
+        const mpSearch = !!step && isDisabledPage() && !!focused?.classList.contains('search-bar');
+        if (!mpSearch && focused && (['INPUT', 'TEXTAREA', 'SELECT'].includes(focused.tagName) || focused.isContentEditable)) return;
+        if (isDisabledPage()) { adjustMpZoom(event, step); return; }
+        if (document.querySelector('#af-pr-dialog')) return;
+        if (!document.querySelector('.fixed-board') && !hasVisibleECGBlock()) return;
+        const root = installZoomPinWatcher();
+        const chart = root && installZoomPin();
+        if (!chart) return;
+        if (reset && pinnedZoom === null && chart.zoomScale === 1) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        if (reset && event.repeat) return;
+        const next = reset ? 1 : Math.max(0.1, Math.round((chart.zoomScale + step) * 10) / 10);
+        pinnedZoom = next === 1 ? null : next; // 1 倍即原本高度，不算固定
+        zoomRawSetters.get(chart)(next);
+        root.$$phase ? root.$evalAsync() : root.$apply();
+        updateZoomBadge();
+        if (reset) showLeadToast('心電圖高度已恢復');
+    }, true);
+    // RC_ZOOM_PIN_END
 
     // 使用螢幕座標對齊標籤列與主波形；獨立覆層不接收滑鼠事件，不改動網站 SVG。
     const alignmentGuide = document.createElement('div');
