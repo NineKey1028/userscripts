@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RootiCare 標註快捷鍵
 // @namespace    https://editoreu.rooticare.com/
-// @version      1.76.2
+// @version      1.77.0
 // @description  以數字鍵與滑鼠中鍵新增、修改或刪除 V / S / N 標籤；支援區間篩選修改、早搏判讀、W / S 心電圖縮放與 A / D 半步切換時間。
 // @author       Alex
 // @homepageURL  https://github.com/NineKey1028/userscripts/tree/main/scripts/rooticare
@@ -57,6 +57,7 @@
  *   Alt+W / Alt+S  調整並固定心電圖高度（Mac 為 Option）：換頁、開啟其他清單或心電圖視窗後仍維持；
  *           固定後 W / S 只暫時調整，開啟其他心電圖時回到固定的高度；量測（PR）視窗不套用，以免影響報告
  *           固定期間左下角持續顯示目前的倍率；調回 1.0 倍等於取消固定，提示消失
+ *           可一路調低到負的倍數（跳過 0），波形上下反轉；負值越大反轉後的波越高
  *   R       恢復原本的高度並取消固定（重新整理頁面也會恢復）
  *           MP 頁面的 Alt+W / Alt+S / R 調整縮圖的波高，與 AF 頁面各自固定；換頁、切換 type 後仍維持，只改顯示
  *   Q / E   切換時間（← / →），縮放高度保持不變；滑鼠不必停在心電圖上
@@ -740,12 +741,17 @@
     let zoomKeyActive = false; // 正在處理方向鍵縮放（此時設為 1 是使用者調整，不是網站重設）
     let zoomMeasuring = false; // 量測視窗開啟中
     const zoomRawSetters = new WeakMap();
+    // 每次調整 0.1 倍，沒有下限：調過 0 後為負的倍數，波形上下反轉。0 倍會把波壓成一條線，直接跳過。
+    function stepZoom(current, step) {
+        const next = Math.round(((Number(current) || 1) + step) * 10) / 10;
+        return next === 0 ? (step > 0 ? 0.1 : -0.1) : next;
+    }
     // 固定期間左下角持續顯示目前頁面固定的倍率（AF 與 MP 各自固定）。
     function updateZoomBadge() {
         const mp = isDisabledPage();
         const zoom = mp ? mpPinnedZoom : pinnedZoom;
         const show = zoom !== null;
-        const text = show ? `${mp ? '縮圖波高' : '心電圖高度'}固定 ${zoom.toFixed(1)} 倍（按 R 恢復）` : '';
+        const text = show ? `${mp ? '縮圖波高' : '心電圖高度'}固定 ${zoom.toFixed(1)} 倍${zoom < 0 ? '（上下反轉）' : ''}（按 R 恢復）` : '';
         if (zoomBadge.textContent !== text) zoomBadge.textContent = text;
         const display = show ? 'block' : 'none';
         if (zoomBadge.style.display !== display) zoomBadge.style.display = display;
@@ -800,7 +806,7 @@
         event.stopImmediatePropagation();
         if (!step && event.repeat) return;
         const previous = mpPinnedZoom;
-        const next = step ? Math.max(0.1, Math.round(((previous ?? 1) + step) * 10) / 10) : 1;
+        const next = step ? stepZoom(previous ?? 1, step) : 1;
         mpPinnedZoom = next === 1 ? null : next; // 1 倍即原本高度，不算固定
         if (!applyMpZoom()) {
             mpPinnedZoom = previous;
@@ -879,7 +885,7 @@
         event.preventDefault();
         event.stopImmediatePropagation();
         if (reset && event.repeat) return;
-        const next = reset ? 1 : Math.max(0.1, Math.round((chart.zoomScale + step) * 10) / 10);
+        const next = reset ? 1 : stepZoom(chart.zoomScale, step);
         pinnedZoom = next === 1 ? null : next; // 1 倍即原本高度，不算固定
         zoomRawSetters.get(chart)(next);
         root.$$phase ? root.$evalAsync() : root.$apply();
