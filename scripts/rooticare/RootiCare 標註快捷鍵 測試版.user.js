@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RootiCare 標註快捷鍵 測試版
 // @namespace    https://editoreu.rooticare.com/
-// @version      1.74.2
+// @version      1.74.3
 // @description  【測試版：含早搏判讀】以數字鍵與滑鼠中鍵新增、修改或刪除 V / S / N 標籤；支援區間篩選修改、早搏判讀、W / S 心電圖縮放與 A / D 半步切換時間。
 // @author       Alex
 // @homepageURL  https://github.com/NineKey1028/userscripts/tree/main/scripts/rooticare
@@ -105,7 +105,7 @@
  *                          Longest R-R 的最長 R-R 內或兩端有雜訊再扣 40（暫停可能是雜訊造成或心搏被雜訊蓋住）；
  *                          只看報告印出的白色 8 秒，含未儲存的標籤修改；
  *                          右側 Minimap 為每列 3 格的格狀（寬度不變），每格顯示這張的數值：Min／Max HR、Max HR sinus 為清單 HR（卡片右上角的 HR），
- *                          Longest R-R 為最長 R-R 的秒數（小數兩位，評分後才出現）；底色為燈號、白字（綠：滿分、黃：61～99 分、橘：1～60 分、紅：零分，評分中為淺底灰字），
+ *                          Longest R-R 為最長 R-R 的秒數（小數兩位，評分後才出現）；底色為燈號、白字（綠：滿分、黃：60～99 分、橘：1～59 分、紅：零分，評分中為淺底灰字），
  *                          100 以上粗體，報告選印的那張加深色外框，金色圓點＝星號，畫面中看得到的卡片以藍框逐格標出；
  *                          左側為編號刻度；張數多時 Minimap 跟著清單捲動；點格子跳到該張，
  *                          點空白處或拖曳可捲動，在 Minimap 上滾動滾輪即捲動清單；「返回分頁」或 Esc 回到原本的分頁，停在目前這張所在的頁。
@@ -6029,7 +6029,7 @@
     // 清單標題列加入「☰ 捲動檢視」：把網站清單改成一頁（所有心電圖）、一欄，由第一張起往下連續排列。
     // 卡片仍是網站自己畫的，心電圖維持原本的寬高（格線為正方形，是判讀依據，不可拉寬），標籤編輯、選印與星號勾選框都與原本相同；
     // 標題列加上燈號與分數，右側多出的空間放評分欄（各條件的通過／扣分明細）；
-    // 每張依 SCROLL_CRITERIA 打分數（綠：滿分、黃：61～99 分、橘：1～60 分（扣分較多）、紅：零分），右側 Minimap 列出所有燈號，點一下跳到該張。
+    // 每張依 SCROLL_CRITERIA 打分數（綠：滿分、黃：60～99 分、橘：1～59 分（扣分較多）、紅：零分），右側 Minimap 列出所有燈號，點一下跳到該張。
     // 清單內容取自目前的分頁資料（eventDialog.pageData），「排除 AF 時段」等排除後的結果也一併反映。
     const SCROLL_EVENT_PER_PAGE = 100; // VEB／SVEB 清單捲動檢視的每頁張數
     const SCROLL_VIEW_TYPES = {
@@ -6099,8 +6099,8 @@
         { id: 'noise', name: '雜訊', check: scoreNoise },
         { id: 'pauseNoise', name: '暫停雜訊', types: ['rr'], check: scorePauseNoise },
     ];
-    // 燈號：滿分綠、61～99 分黃、1～60 分橘（扣分較多，需特別留意）、0 分紅。
-    const SCROLL_ORANGE_MAX = 60;
+    // 燈號：滿分綠、60～99 分黃、1～59 分橘（扣分較多，需特別留意）、0 分紅。
+    const SCROLL_ORANGE_MAX = 59;
     function scrollScoreLight(score) {
         return score >= 100 ? 'green' : score > SCROLL_ORANGE_MAX ? 'yellow' : score > 0 ? 'orange' : 'red';
     }
@@ -6522,7 +6522,7 @@
         .rc-scroll-panel.is-bpm .rc-scroll-map-cell.is-V { color:#c0392b; }
         .rc-scroll-panel.is-bpm .rc-scroll-map-cell.is-S { color:#2f6fc0; }
         .rc-scroll-panel.is-bpm .rc-scroll-map-cell.is-none { color:#a3ab98; font-weight:400; }
-        /* 評分的清單（Min／Max HR、Max HR sinus、Longest R-R）：燈號為底色、白字（綠：滿分、黃：61～99 分、橘：1～60 分、紅：零分）；評分中為淺底灰字 */
+        /* 評分的清單（Min／Max HR、Max HR sinus、Longest R-R）：燈號為底色、白字（綠：滿分、黃：60～99 分、橘：1～59 分、紅：零分）；評分中為淺底灰字 */
         .rc-scroll-panel.is-bpm .rc-scroll-map-cell.is-green { background:#3c9a5f; color:#fff; box-shadow:none; }
         .rc-scroll-panel.is-bpm .rc-scroll-map-cell.is-yellow { background:#f2b41d; color:#fff; box-shadow:none; }
         .rc-scroll-panel.is-bpm .rc-scroll-map-cell.is-orange { background:#e26a1b; color:#fff; box-shadow:none; }
