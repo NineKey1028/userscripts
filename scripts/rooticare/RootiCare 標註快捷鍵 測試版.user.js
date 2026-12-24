@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RootiCare 標註快捷鍵 測試版
 // @namespace    https://editoreu.rooticare.com/
-// @version      1.77.1
+// @version      1.77.2
 // @description  【測試版：含早搏判讀】以數字鍵與滑鼠中鍵新增、修改或刪除 V / S / N 標籤；支援區間篩選修改、早搏判讀、W / S 心電圖縮放與 A / D 半步切換時間。
 // @author       Alex
 // @homepageURL  https://github.com/NineKey1028/userscripts/tree/main/scripts/rooticare
@@ -63,10 +63,10 @@
  *   A / D   以 Q / E 一半的距離切換時間（主畫面 30 秒、3 導程 10 秒、心電圖視窗 5 秒）；
  *           選印清單開啟時仍為切換上一張／下一張選印
  *   B       隱藏心電圖上的 AF 圖示，再按一次恢復顯示（重新整理頁面後恢復顯示）；與 MP 縮圖的 AF 圖示連動
- *   V       顯示隱藏的原始心搏：機器原本標的 S／V 沒被刪除、畫面上卻看不到的（例如旁邊又新增了一顆），
+ *   V       顯示隱藏的原始心搏：機器原本標的 N／S／V 沒被刪除、畫面上卻看不到的（例如旁邊又新增了一顆），
  *           以紫色標記畫在波形上方並加紫色虛線，與標籤列上的標籤同時顯示；這種心搏 Group 時仍會被算進去，
- *           可能讓 Triplet／SVE run 等子分類出錯。點紫色標記加入刪除（虛線框，未儲存），再點一下取消；
- *           按 Save 後再 Group 即修正。原始資料不變；原本為 N 的心搏網站沒有提供，不顯示。再按 V 關閉
+ *           可能讓 Triplet／SVE run 等子分類出錯，或把同一段 Bigeminy 切成兩段。點紫色標記加入刪除（虛線框，未儲存），再點一下取消；
+ *           按 Save 後再 Group 即修正。原始資料不變；隱藏的 N 只檢查新增標籤前後 1 秒內。再按 V 關閉
  *   ch1～3 旁的眼睛  顯示／隱藏導程（重新載入恢復全開）
  *   Ctrl+1／2／3（Mac 也可用 Command+Option+1／2／3）
  *                 切換單導程心電圖顯示的主導程為實際的 ch1／ch2／ch3：所有清單的心電圖與 MP 縮圖都改變，換頁後維持；
@@ -2708,7 +2708,9 @@
     // 機器原本標的 S／V（分類紀錄的 posSVEB／posPVC）若沒有被刪除，卻沒有出現在畫面上（例如旁邊又新增了一顆，
     // 網站只顯示其中一顆），伺服器分類時仍可能算進去，造成 Triplet／SVE run 等子分類錯誤。
     // 按 V 以紫色在標籤列標出這些心搏（波形上加紫色虛線），點一下加入「刪除」的未儲存修改，再點一下取消；
-    // 只寫入未儲存修改（與網站刪除標籤相同），原始資料不變，按 Save 後才生效。原本為 N 的心搏網站沒有提供，不顯示。
+    // 只寫入未儲存修改（與網站刪除標籤相同），原始資料不變，按 Save 後才生效。
+    // 分類紀錄沒有原始 N 的位置：改對畫面內已儲存的新增標籤，以相鄰心搏 API 查前後 1 秒內的心搏，
+    // API 有回傳、畫面上卻沒有的就是隱藏心搏（例如 V-N-N-V 只顯示一顆 N，Bigeminy 會在此被切段）。
     const HIDDEN_BEAT_COLOR = '#8e24aa';
     const hiddenBeatStyle = document.createElement('style');
     hiddenBeatStyle.textContent = `
@@ -2764,6 +2766,63 @@
             .finally(() => { if (hiddenSavedEdits.get(key) === entry) scheduleHiddenBeats(); });
         return entry;
     }
+    // 查詢新增標籤前後的相鄰心搏；結果存在 entry（已儲存修改的快取）中，Save 後會隨之重新查詢。
+    const HIDDEN_PROBE_SECONDS = 1;
+    const HIDDEN_PROBE_LIMIT = 4; // 同時查詢的新增標籤數
+    const hiddenProbeQueue = [];
+    let hiddenProbeActive = 0;
+    async function probeAdjacentBeats(af, index, distance) {
+        const manager = window.angular.element(document.body).injector().get('WppManager');
+        const found = [];
+        // direction 1 往前、0 往後。
+        await Promise.all([1, 0].map(async direction => {
+            let cursor = index;
+            for (let step = 0; step < 8; step++) {
+                const response = await manager.Af.getAdjacentFilteredECGLabel(
+                    af._vendorId, af._idNumber, af._measureId, cursor, direction);
+                const data = response?.plain ? response.plain() : response;
+                const next = Object.entries(data && typeof data === 'object' ? data : {})
+                    .map(([position, type]) => [Number(position), type])
+                    .filter(([position]) => Number.isFinite(position) && (direction ? position < cursor : position > cursor))
+                    .sort((a, b) => Math.abs(a[0] - cursor) - Math.abs(b[0] - cursor))[0];
+                if (!next || Math.abs(next[0] - index) > distance) return;
+                if (['N', 'S', 'A', 'V'].includes(next[1])) found.push(next);
+                cursor = next[0];
+            }
+        }));
+        return found;
+    }
+    function runHiddenProbes() {
+        while (hiddenProbeActive < HIDDEN_PROBE_LIMIT && hiddenProbeQueue.length) {
+            const { af, entry, index, distance, probe } = hiddenProbeQueue.shift();
+            // 已關閉顯示或已重新讀取修改：不再查詢，下次畫到時會重新排入。
+            if (!hiddenBeatsOn || hiddenSavedEdits.get(hiddenRecordKey(af)) !== entry) { entry.probes.delete(index); continue; }
+            hiddenProbeActive++;
+            probeAdjacentBeats(af, index, distance).then(beats => { probe.beats = beats; })
+                .catch(() => { probe.beats = []; probe.failed = true; })
+                .finally(() => { hiddenProbeActive--; scheduleHiddenBeats(); runHiddenProbes(); });
+        }
+    }
+    // 畫面內（含前後 1 秒）新增標籤的查詢結果；還沒查過的排入查詢，查完會重畫。
+    function getHiddenProbes(view, entry) {
+        const distance = view.rate * HIDDEN_PROBE_SECONDS;
+        entry.added ||= [...entry.edits.values()]
+            .filter(item => item[3] === 'X' && ['N', 'S', 'A', 'V'].includes(item[2])).map(item => Number(item[1]));
+        entry.probes ||= new Map();
+        const probes = [];
+        for (const index of entry.added) {
+            if (index < view.viewStart - distance || index > view.viewEnd + distance) continue;
+            let probe = entry.probes.get(index);
+            if (!probe) {
+                probe = { beats: null, failed: false };
+                entry.probes.set(index, probe);
+                hiddenProbeQueue.push({ af: view.af, entry, index, distance, probe });
+            }
+            probes.push(probe);
+        }
+        runHiddenProbes();
+        return probes;
+    }
     // 機器原始的 S／V 位置（排序後快取）；分類紀錄沒有原始 N 的位置。
     function getHiddenRawBeats(af) {
         const record = af?.tmsline?.tagsRecord || af?.tmsline?.ogTagsRecord;
@@ -2798,16 +2857,23 @@
     }
     // 找出可視範圍內的隱藏原始心搏：未出現在畫面上、也沒有被（已儲存的修改）刪除。
     // 未儲存修改把它改為刪除時標為 pending（虛線、刪除線），再點一下可取消。
-    function findHiddenBeats(view, savedEdits) {
+    function findHiddenBeats(view, entry) {
+        const savedEdits = entry.edits;
         const shown = new Set(view.scope.annoData.filter(beat => ['N', 'S', 'A', 'V'].includes(beat?.type))
             .map(beat => Number(beat.index)));
         const pending = new Map((view.modifiedData || []).filter(item => item?.[4]).map(item => [Number(item[1]), item]));
         const beats = getHiddenRawBeats(view.af);
         let low = 0, high = beats.length;
         while (low < high) { const mid = (low + high) >> 1; if (beats[mid][0] < view.viewStart) low = mid + 1; else high = mid; }
+        const candidates = new Map();
+        for (let i = low; i < beats.length && beats[i][0] <= view.viewEnd; i++) candidates.set(beats[i][0], beats[i][1]);
+        for (const probe of getHiddenProbes(view, entry)) {
+            for (const [index, type] of probe.beats || []) {
+                if (index >= view.viewStart && index <= view.viewEnd && !candidates.has(index)) candidates.set(index, type === 'A' ? 'S' : type);
+            }
+        }
         const hidden = [];
-        for (let i = low; i < beats.length && beats[i][0] <= view.viewEnd; i++) {
-            const [index, rawType] = beats[i];
+        for (const [index, rawType] of [...candidates].sort((a, b) => a[0] - b[0])) {
             const saved = savedEdits.get(index);
             if (saved && saved[2] === 'X') continue;
             const edit = pending.get(index);
@@ -2852,7 +2918,7 @@
             hiddenLastSaving = saving;
             const entry = loadHiddenSavedEdits(view.af);
             if (!entry.edits) continue; // 讀取完成後會再畫一次。
-            const hidden = findHiddenBeats(view, entry.edits);
+            const hidden = findHiddenBeats(view, entry);
             const waveSvg = getHiddenBeatWaveSvg(svg);
             const host = waveSvg || svg;
             const markerBox = svg.getBoundingClientRect();
@@ -2897,7 +2963,8 @@
                 text.setAttribute('x', String(top.x));
                 text.setAttribute('y', String(top.y + unit + size / 2));
                 text.style.fontSize = `${11 * unit}px`;
-                text.textContent = beat.type;
+                // 多放一個空文字節點：「標籤彩色化」只處理單一文字節點的元素，避免白字被改成綠／藍／紅。
+                text.append(beat.type, '');
                 const title = document.createElementNS('http://www.w3.org/2000/svg', 'title');
                 title.textContent = beat.pending
                     ? `隱藏的原始 ${beat.type}（位置 ${beat.index}）：已加入刪除（未儲存），點一下取消`
@@ -2922,7 +2989,13 @@
             const entries = views.map(view => loadHiddenSavedEdits(view.af));
             if (entries.some(entry => !entry.edits)) { if (tries < 40) setTimeout(() => report(tries + 1), 250); return; }
             if (entries.some(entry => entry.error)) { quickToast(null, '讀取已儲存的標籤修改失敗，隱藏心搏可能不完整', true); return; }
-            const count = views.reduce((sum, view, i) => sum + findHiddenBeats(view, entries[i].edits).length, 0);
+            const probes = views.flatMap((view, i) => getHiddenProbes(view, entries[i]));
+            if (probes.some(probe => !probe.beats) && tries < 40) { setTimeout(() => report(tries + 1), 250); return; }
+            if (probes.some(probe => probe.failed || !probe.beats)) {
+                quickToast(null, '部分新增標籤的相鄰心搏讀取失敗或逾時，隱藏心搏可能不完整', true);
+                return;
+            }
+            const count = views.reduce((sum, view, i) => sum + findHiddenBeats(view, entries[i]).length, 0);
             quickToast(null, count ? `紫色標出 ${count} 顆隱藏的原始心搏；點一下加入刪除，按 Save 後再 Group`
                 : '目前畫面上沒有隱藏的原始心搏（再按 V 關閉）');
         }, 0);
