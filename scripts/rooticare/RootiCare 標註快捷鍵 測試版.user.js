@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RootiCare 標註快捷鍵 測試版
 // @namespace    https://editoreu.rooticare.com/
-// @version      1.77.2
+// @version      1.77.3
 // @description  【測試版：含早搏判讀】以數字鍵與滑鼠中鍵新增、修改或刪除 V / S / N 標籤；支援區間篩選修改、早搏判讀、W / S 心電圖縮放與 A / D 半步切換時間。
 // @author       Alex
 // @homepageURL  https://github.com/NineKey1028/userscripts/tree/main/scripts/rooticare
@@ -96,7 +96,7 @@
  *                          為了讓修改標籤保持流暢，只有畫面附近的卡片會即時更新，遠處的卡片捲到附近時才補上最新的標籤；
  *                          改標籤時（Alt＋數字、數字鍵、點擊）只重畫時間範圍包含該心搏的心電圖，其他心電圖不重畫（所有清單皆適用）；
  *                          數字鍵／Alt＋數字點一次直接改為目標類型（S／V 改 N 不再經過刪除、連點 2～3 次）；
- *                          每張標題列加上燈號與分數：綠＝滿分、黃＝有扣分、紅＝零分；
+ *                          每張標題列加上燈號與分數：綠＝滿分、黃＝有扣分、紅＝零分（Max HR sinus 因含 V／S 標籤而零分為黑）；
  *                          右側評分欄：扣分的條件逐行列出原因與扣分，通過的條件縮成綠色小標籤（滑過看說明）；
  *                          條件：BPM 速度是否平均（RR 與中位數的差距）、標籤是否集中或有一段沒有標籤，
  *                          Longest R-R 改看暫停本身：最長 R-R 是否完整印在白色區段內（找不到 R-R 為零分）、是否位於事件時間、
@@ -111,7 +111,7 @@
  *                          Longest R-R 的最長 R-R 內或兩端有雜訊再扣 40（暫停可能是雜訊造成或心搏被雜訊蓋住）；
  *                          只看報告印出的白色 8 秒，含未儲存的標籤修改；
  *                          右側 Minimap 為每列 3 格的格狀（寬度不變），每格顯示這張的數值：Min／Max HR、Max HR sinus 為清單 HR（卡片右上角的 HR），
- *                          Longest R-R 為最長 R-R 的秒數（小數兩位，評分後才出現）；底色為燈號、白字（綠：滿分、黃：60～99 分、橘：1～59 分、紅：零分，評分中為淺底灰字），
+ *                          Longest R-R 為最長 R-R 的秒數（小數兩位，評分後才出現）；底色為燈號、白字（綠：滿分、黃：60～99 分、橘：1～59 分、紅：零分、黑：Max HR sinus 因含 V／S 而零分，評分中為淺底灰字），
  *                          100 以上粗體，報告選印的那張加深色外框，金色圓點＝星號，畫面中看得到的卡片以藍框逐格標出；
  *                          左側為編號刻度；張數多時 Minimap 跟著清單捲動；點格子跳到該張，
  *                          點空白處或拖曳可捲動，在 Minimap 上滾動滾輪即捲動清單；「返回分頁」或 Esc 回到原本的分頁，停在目前這張所在的頁。
@@ -6347,9 +6347,11 @@
         { id: 'noise', name: '雜訊', check: scoreNoise },
         { id: 'pauseNoise', name: '暫停雜訊', types: ['rr'], check: scorePauseNoise },
     ];
-    // 燈號：滿分綠、60～99 分黃、1～59 分橘（扣分較多，需特別留意）、0 分紅。
+    // 燈號：滿分綠、60～99 分黃、1～59 分橘（扣分較多，需特別留意）、0 分紅；
+    // Max HR sinus 含 V／S 標籤（sinusVS 扣分）而 0 分為黑，同時有其他扣分也算。
     const SCROLL_ORANGE_MAX = 59;
-    function scrollScoreLight(score) {
+    function scrollScoreLight(score, results) {
+        if (score <= 0 && results.some(result => result.id === 'sinusVS' && result.penalty > 0)) return 'black';
         return score >= 100 ? 'green' : score > SCROLL_ORANGE_MAX ? 'yellow' : score > 0 ? 'orange' : 'red';
     }
     function scrollIntervals(beats) {
@@ -6598,7 +6600,7 @@
         const score = Math.max(0, 100 - results.reduce((sum, result) => sum + result.penalty, 0));
         // longest：Longest R-R 的最長 R-R（Minimap 顯示秒數，見 scrollMapValue）。
         const longest = type === 'rr' ? longestInterval(all, config.before) : null;
-        return { score, results, light: scrollScoreLight(score), avgBPM, listedHR, longest };
+        return { score, results, light: scrollScoreLight(score, results), avgBPM, listedHR, longest };
     }
 
     const scrollStyle = document.createElement('style');
@@ -6633,6 +6635,7 @@
         .rc-scroll-side.is-yellow { border-left-color:#f2b41d; }
         .rc-scroll-side.is-orange { border-left-color:#e26a1b; }
         .rc-scroll-side.is-red { border-left-color:#c0392b; }
+        .rc-scroll-side.is-black { border-left-color:#1c1c1c; }
         .rc-scroll-side-head { display:flex; align-items:center; gap:8px; }
         .rc-scroll-side-head .rc-scroll-dot { width:14px; height:14px; }
         .rc-scroll-side-score { font-size:16px; font-weight:700; color:#333; }
@@ -6673,12 +6676,14 @@
         .rc-scroll-badge.is-yellow { background:#fdf1cf; color:#8a6410; }
         .rc-scroll-badge.is-orange { background:#fde4d2; color:#a3460c; }
         .rc-scroll-badge.is-red { background:#fbe3e0; color:#a8321f; }
+        .rc-scroll-badge.is-black { background:#dcdcdc; color:#1c1c1c; }
         .rc-scroll-dot { display:inline-block; flex:0 0 auto; width:12px; height:12px; border-radius:50%; background:#c4c9cc;
             box-shadow:inset 0 0 0 1px rgba(0,0,0,.12); }
         .is-green > .rc-scroll-dot, .rc-scroll-dot.is-green { background:#3c9a5f; }
         .is-yellow > .rc-scroll-dot, .rc-scroll-dot.is-yellow { background:#f2b41d; }
         .is-orange > .rc-scroll-dot, .rc-scroll-dot.is-orange { background:#e26a1b; }
         .is-red > .rc-scroll-dot, .rc-scroll-dot.is-red { background:#c0392b; }
+        .is-black > .rc-scroll-dot, .rc-scroll-dot.is-black { background:#1c1c1c; }
         .rc-scroll-panel { position:fixed; top:${SCROLL_TOP_OFFSET}px; right:10px; bottom:10px; z-index:10001; width:${SCROLL_MAP_WIDTH}px;
             display:flex; flex-direction:column; gap:6px; padding:6px; box-sizing:border-box; border-radius:8px; background:#f3f5ee;
             box-shadow:0 2px 10px rgba(0,0,0,.22); font-size:11px; color:#4a555d; }
@@ -6750,6 +6755,7 @@
         .rc-scroll-map-cell.is-yellow { background:#f2b41d; }
         .rc-scroll-map-cell.is-orange { background:#e26a1b; }
         .rc-scroll-map-cell.is-red { background:#c0392b; }
+        .rc-scroll-map-cell.is-black { background:#1c1c1c; }
         .rc-scroll-map-cell.is-printed { box-shadow:inset 3px 0 0 #1f3d05; }
         .rc-scroll-map-cell .rc-map-star { color:#ffe066; text-shadow:0 0 2px rgba(0,0,0,.6); }
         /* 燈號太小放不下文字時，星號改為右側的金色圓點 */
@@ -6770,23 +6776,25 @@
         .rc-scroll-panel.is-bpm .rc-scroll-map-cell.is-V { color:#c0392b; }
         .rc-scroll-panel.is-bpm .rc-scroll-map-cell.is-S { color:#2f6fc0; }
         .rc-scroll-panel.is-bpm .rc-scroll-map-cell.is-none { color:#a3ab98; font-weight:400; }
-        /* 評分的清單（Min／Max HR、Max HR sinus、Longest R-R）：燈號為底色、白字（綠：滿分、黃：60～99 分、橘：1～59 分、紅：零分）；評分中為淺底灰字 */
+        /* 評分的清單（Min／Max HR、Max HR sinus、Longest R-R）：燈號為底色、白字（綠：滿分、黃：60～99 分、橘：1～59 分、紅：零分、黑：因 V／S 零分）；評分中為淺底灰字 */
         .rc-scroll-panel.is-bpm .rc-scroll-map-cell.is-green { background:#3c9a5f; color:#fff; box-shadow:none; }
         .rc-scroll-panel.is-bpm .rc-scroll-map-cell.is-yellow { background:#f2b41d; color:#fff; box-shadow:none; }
         .rc-scroll-panel.is-bpm .rc-scroll-map-cell.is-orange { background:#e26a1b; color:#fff; box-shadow:none; }
         .rc-scroll-panel.is-bpm .rc-scroll-map-cell.is-red { background:#c0392b; color:#fff; box-shadow:none; }
-        .rc-scroll-panel.is-bpm:not(.is-plain) .rc-scroll-map-cell:not(.is-green):not(.is-yellow):not(.is-orange):not(.is-red) { color:#a3ab98; }
+        .rc-scroll-panel.is-bpm .rc-scroll-map-cell.is-black { background:#1c1c1c; color:#fff; box-shadow:none; }
+        .rc-scroll-panel.is-bpm:not(.is-plain) .rc-scroll-map-cell:not(.is-green):not(.is-yellow):not(.is-orange):not(.is-red):not(.is-black) { color:#a3ab98; }
         /* 報告選印的那張：燈號底色上加深色外框 */
         .rc-scroll-panel.is-bpm:not(.is-plain) .rc-scroll-map-cell.is-printed { box-shadow:inset 0 0 0 2px #1f3d05; }
+        .rc-scroll-panel.is-bpm:not(.is-plain) .rc-scroll-map-cell.is-black.is-printed:not([data-seen]):not(.is-new) { box-shadow:inset 0 0 0 2px #b9d676; }
         .rc-scroll-panel.is-bpm .rc-scroll-map-cell.is-printed { color:#fff; box-shadow:none; }
         .rc-scroll-panel.is-bpm .rc-scroll-map-cell.is-new { box-shadow:inset 0 0 0 2px #f0b400; }
         .rc-scroll-panel.is-bpm .rc-scroll-map-cell.is-active { right:auto; outline:2px solid #1a3fb8; }
         /* 畫面中看得到的卡片（取代整列的藍框） */
         .rc-scroll-panel.is-bpm .rc-scroll-map-cell[data-seen] { box-shadow:inset 0 0 0 2px rgba(26,63,184,.6); }
         .rc-scroll-panel.is-bpm.is-plain .rc-scroll-map-cell[data-seen],
-        .rc-scroll-panel.is-bpm .rc-scroll-map-cell[data-seen]:not(.is-green):not(.is-yellow):not(.is-orange):not(.is-red) { background-color:#e3e9f8; }
+        .rc-scroll-panel.is-bpm .rc-scroll-map-cell[data-seen]:not(.is-green):not(.is-yellow):not(.is-orange):not(.is-red):not(.is-black) { background-color:#e3e9f8; }
         /* 燈號底色上的藍框改為白色內框＋深藍外框，才看得出來 */
-        .rc-scroll-panel.is-bpm:not(.is-plain) .rc-scroll-map-cell[data-seen]:is(.is-green, .is-yellow, .is-orange, .is-red) {
+        .rc-scroll-panel.is-bpm:not(.is-plain) .rc-scroll-map-cell[data-seen]:is(.is-green, .is-yellow, .is-orange, .is-red, .is-black) {
             box-shadow:inset 0 0 0 1px #fff, 0 0 0 1px #1a3fb8; }
         .rc-scroll-panel.is-bpm .rc-scroll-map-cell.is-small.is-starred::after { top:1px; right:1px; margin-top:0; width:3px; height:3px; }
         .rc-scroll-map-view { position:absolute; left:${SCROLL_MAP_GUTTER - 4}px; right:0; z-index:2; box-sizing:border-box;
@@ -8427,7 +8435,7 @@
             if (holder.innerHTML !== html) holder.innerHTML = html;
             return;
         }
-        const counts = { green: 0, yellow: 0, orange: 0, red: 0 };
+        const counts = { green: 0, yellow: 0, orange: 0, red: 0, black: 0 };
         let waiting = 0;
         for (const time of view.items || []) {
             const light = scrollEntryLight(view.entries.get(time));
@@ -8441,6 +8449,7 @@
             + `<span><span class="rc-scroll-dot is-yellow"></span>${counts.yellow}</span>`
             + `<span><span class="rc-scroll-dot is-orange"></span>${counts.orange}</span>`
             + `<span><span class="rc-scroll-dot is-red"></span>${counts.red}</span>`
+            + (view.ctx.type === 'maxSinus' ? `<span title="因含 V／S 標籤而零分"><span class="rc-scroll-dot is-black"></span>${counts.black}</span>` : '')
             + `<span>${range ? '本頁' : '共'} ${view.count} 張${waiting ? `・評分中 ${view.count - waiting}/${view.count}` : ''}</span>` + range;
         const holder = view.panel.querySelector('.rc-scroll-counts');
         if (holder.innerHTML !== html) holder.innerHTML = html;
