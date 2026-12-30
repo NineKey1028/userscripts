@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RootiCare ECG 變動率縮圖標記器
 // @namespace    https://editoreu.rooticare.com/
-// @version      1.26.0
+// @version      1.27.0
 // @description  依變動率、BPM、彩色波形高度／寬度、與前一跳比較（高矮寬窄快慢）與波形方向標記 ECG 縮圖並同步標示 type；支援逐頁批次分類，以及含前一搏分類篩選的 Morphology Player 自動修改；縮圖選取後按 6 快速打星號；可讓縮圖其他跳依分類上色。
 // @author       Alex
 // @homepageURL  https://github.com/NineKey1028/userscripts/tree/main/scripts/rooticare
@@ -34,6 +34,7 @@
  *               改完後學習：結束或暫停後，學習改成與助手判斷不同的（例如判 S 改為 V），下一次批次就會套用
  *               邊改邊學：每改完一頁就學、下一頁套用，可能多抓到原本判成其他的縮圖；
  *                 為免漏抓，「改為」的標籤必須也勾選（例如勾 V 和 S、改為 V）
+ *   每個條件右上角的開關可暫時關閉該條件：設定保留、不參與篩選，再開啟即恢復；× 才是移除
  *   其他跳顏色  縮圖中其他心搏的波形依分類上色（點不變）：V 紅、S 藍、N 黑（僅縮圖；只改變顯示，不參與篩選）
  *
  * 【批次修改】選擇「改為」分類與速度，按「▶ 批次修改」
@@ -111,6 +112,16 @@
             .rc-condition-editor .rc-condition { display:inline-flex;align-items:center;gap:4px;white-space:nowrap;padding:3px 5px;border:1px solid #e1e8d9;border-radius:5px;background:#f7f9f4; }
             .rc-condition-editor .rc-condition-group { display:inline-flex;flex-direction:column;gap:2px;padding:3px 5px;border:1px solid #e1e8d9;border-radius:5px;background:#f7f9f4; }
             .rc-condition-editor .rc-condition-heading { display:flex;align-items:center;justify-content:flex-start;gap:4px;white-space:nowrap;font-weight:600; }
+            .rc-condition-editor .rc-condition-group[data-off] { border-style:dashed;background:#f3f4f1; }
+            .rc-condition-editor .rc-condition-group[data-off] .rc-condition { opacity:.45; }
+            .rc-condition-editor .rc-condition-group[data-off] .rc-condition-title { color:#8b9284; }
+            #${CONFIG.controlId} .rc-condition-heading input[data-role=condition-on], #rooticare-morphology-quick-editor .rc-condition-heading input[data-role=condition-on] {
+                appearance:none;position:static;float:none;flex:none;width:24px;height:14px;min-height:0;margin:0 0 0 auto;border:0;border-radius:7px;cursor:pointer;
+                background:radial-gradient(circle at 7px 7px, #fff 4.5px, transparent 5px) #b8beb1;
+            }
+            #${CONFIG.controlId} .rc-condition-heading input[data-role=condition-on]:checked, #rooticare-morphology-quick-editor .rc-condition-heading input[data-role=condition-on]:checked {
+                background:radial-gradient(circle at 17px 7px, #fff 4.5px, transparent 5px) #779b3a;
+            }
             .rc-condition-editor .rc-condition-group .rc-condition { padding:0;border:0;background:transparent; }
             .rc-condition-editor .rc-bound-label { display:inline-flex;align-items:center;gap:3px;min-width:24px; }
             #${CONFIG.controlId} .rc-condition-group input[type=number], #rooticare-morphology-quick-editor .rc-condition-group input[type=number] { width:78px;min-width:78px;flex-shrink:0;font-variant-numeric:tabular-nums; }
@@ -313,7 +324,7 @@
         const settings = readConditions(source.parentElement);
         const editorConditions = settings.editorConditions || settings.conditions;
         if (source.dataset?.allowPrevious === 'true') {
-            playerPreviousConditions = settings.conditions.filter(condition => ['previous', 'relative'].includes(condition.kind))
+            playerPreviousConditions = editorConditions.filter(condition => ['previous', 'relative'].includes(condition.kind))
                 .map(condition => ({ ...condition }));
         } else {
             thumbnailLocalConditions = editorConditions.filter(condition => condition.kind in THUMBNAIL_ONLY_LABELS || ['previous', 'relative'].includes(condition.kind))
@@ -416,14 +427,27 @@
             let group = rows.querySelector(`[data-group-kind="${condition.kind}"]`);
             if (!group) {
                 group = document.createElement('span');
+                const removable = group;
                 group.className = 'rc-condition-group';
                 group.dataset.groupKind = condition.kind;
-                group.innerHTML = `<span class="rc-condition-heading"><button type="button" data-role="condition-remove" aria-label="移除此指標">×</button>${CONDITION_LABELS[condition.kind] || THUMBNAIL_ONLY_LABELS[condition.kind] || (condition.kind === 'relative' ? '比前一跳' : '前一個點')}</span>`;
-                const removable = group;
+                const title = CONDITION_LABELS[condition.kind] || THUMBNAIL_ONLY_LABELS[condition.kind] || (condition.kind === 'relative' ? '比前一跳' : '前一個點');
+                group.innerHTML = `<span class="rc-condition-heading"><button type="button" data-role="condition-remove" aria-label="移除此指標" title="移除此條件">×</button><span class="rc-condition-title">${title}</span><input type="checkbox" data-role="condition-on" aria-label="啟用${title}" title="暫時關閉或開啟此條件（保留設定）"></span>`;
+                // 關閉的卡片保留設定，但不參與篩選；change 會冒泡到編輯器，同步並重算。
+                const toggle = group.querySelector('[data-role="condition-on"]');
+                toggle.checked = !condition.off;
+                group.toggleAttribute('data-off', Boolean(condition.off));
+                toggle.addEventListener('change', () => {
+                    clearBoundsNotice(); removable.toggleAttribute('data-off', !toggle.checked);
+                    if (thumbnailMessage === ALL_OFF_MESSAGE) thumbnailStatus('');
+                });
                 group.querySelector('[data-role="condition-remove"]').addEventListener('click', () => {
                     clearBoundsNotice(); removable.remove(); refreshAvailability(); refreshNumericBounds(); notify();
                 });
                 rows.appendChild(group);
+            } else if (announce) {
+                // 在關閉的卡片加入新的一列時，一併重新開啟。
+                group.querySelector('[data-role="condition-on"]').checked = true;
+                group.removeAttribute('data-off');
             }
             if (condition.kind === 'previous') {
                 // = 與 ≠ 可各加一列；同卡片有兩列時，各列尾端顯示自己的移除鈕。
@@ -579,6 +603,7 @@
             const local = isLocalCondition(row.dataset);
             return {
                 kind: row.dataset.kind,
+                off: Boolean(row.closest('[data-off]')), // 整張卡片暫時關閉
                 // 波形方向未勾選任何一側時視為停用；前一搏分類永遠啟用。
                 enabled: ['direction', 'assist'].includes(row.dataset.kind) ? text !== '' : ['previous', 'relative', 'beatColors'].includes(row.dataset.kind)
                     || row.querySelector('[data-role="condition-enabled"]')?.checked !== false,
@@ -587,8 +612,13 @@
             };
         });
         // 顯示用的條件（其他跳顏色）不列入篩選條件，只留在 editorConditions 供同步與讀取開關。
-        return { conditions: editorConditions.filter(condition => condition.enabled && !isDisplayCondition(condition)), editorConditions };
+        return { conditions: editorConditions.filter(condition => condition.enabled && !condition.off && !isDisplayCondition(condition)), editorConditions };
     }
+
+    const ALL_OFF_MESSAGE = '條件都已關閉，請至少開啟一項';
+    // 條件無效時的提示；全部被暫時關閉時另外說明。
+    const invalidMessage = settings => !settings?.conditions?.length && settings?.editorConditions?.some(condition => condition.off && !isDisplayCondition(condition))
+        ? ALL_OFF_MESSAGE : '請新增至少一項條件並輸入有效數值';
 
     // 至少需要一項條件；核對種類、運算子及數值，BPM 門檻必須大於零。
     function validConditions(settings) {
@@ -931,7 +961,7 @@
 
     // 先驗證條件並顯示原因，再確認目標分類是 V / S / N / A 之一。
     function validPlayerSettings(settings) {
-        if (!validConditions(settings)) { playerStatus('請新增至少一項條件並輸入有效數值'); return false; }
+        if (!validConditions(settings)) { playerStatus(invalidMessage(settings)); return false; }
         return ['V', 'S', 'N', 'A'].includes(settings.label);
     }
 
@@ -2024,7 +2054,7 @@
         const settings = readThumbnailSettings();
         const scope = thumbnailScope();
         const model = scope?.morphology;
-        if (!validConditions(settings)) { thumbnailStatus('請新增至少一項條件並輸入有效數值'); return; }
+        if (!validConditions(settings)) { thumbnailStatus(invalidMessage(settings)); return; }
         if (!['V', 'S', 'N', 'A', 'select'].includes(settings.label) || !model?.state?.type
             || typeof scope.selectEcg !== 'function' || typeof scope.focusRight !== 'function'
             || model.state.multipleTypesSelected || model.state.classificationMode || model.compareMode?.selectMode
@@ -2124,7 +2154,7 @@
             }
         }
         refreshAFMarks();
-        refreshBeatColors((settings.editorConditions || []).some(isDisplayCondition));
+        refreshBeatColors((settings.editorConditions || []).some(condition => isDisplayCondition(condition) && !condition.off));
     }
 
     // 其他跳顏色：網站只把目前這跳的點與線上色（點為紅色；線以水平漸層在波形中央前後各 2.5% 上色），
