@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RootiCare ECG 變動率縮圖標記器
 // @namespace    https://editoreu.rooticare.com/
-// @version      1.23.2
+// @version      1.26.0
 // @description  依變動率、BPM、彩色波形高度／寬度、與前一跳比較（高矮寬窄快慢）與波形方向標記 ECG 縮圖並同步標示 type；支援逐頁批次分類，以及含前一搏分類篩選的 Morphology Player 自動修改；縮圖選取後按 6 快速打星號；可讓縮圖其他跳依分類上色。
 // @author       Alex
 // @homepageURL  https://github.com/NineKey1028/userscripts/tree/main/scripts/rooticare
@@ -28,6 +28,12 @@
  *   前一個點    = / ≠ 指定分類（A 視為 S；沒有前一搏時不命中）
  *   比前一跳    還 高／矮／寬／窄／快／慢（以原始波形量這一跳與前一跳後比較；量不到時不命中）
  *   波形方向    向上或向下，同時標示左側相符的 type（僅縮圖）
+ *   助手判斷    「MP 判讀助手」（0.11.0 以上）的判斷結果，可複選：V、S、N、雜訊、?（僅縮圖）；例如勾 S 和 V、改為 V
+ *               沒有安裝助手時會在條件中提示，且不命中任何縮圖
+ *               批次期間助手的判斷固定不變；預設不從這種修改學習，因此分幾次修改時先後順序不影響結果
+ *               改完後學習：結束或暫停後，學習改成與助手判斷不同的（例如判 S 改為 V），下一次批次就會套用
+ *               邊改邊學：每改完一頁就學、下一頁套用，可能多抓到原本判成其他的縮圖；
+ *                 為免漏抓，「改為」的標籤必須也勾選（例如勾 V 和 S、改為 V）
  *   其他跳顏色  縮圖中其他心搏的波形依分類上色（點不變）：V 紅、S 藍、N 黑（僅縮圖；只改變顯示，不參與篩選）
  *
  * 【批次修改】選擇「改為」分類與速度，按「▶ 批次修改」
@@ -133,6 +139,10 @@
             .morphology .type-trend.${CONFIG.typeHitClass}:not(:has(.idBackground.selectedBackground)) .idBackground {
                 background-color: ${HIGHLIGHT_COLOR} !important;
             }
+            .rc-condition-editor .rc-condition[data-kind=assist] { display:grid;grid-template-columns:repeat(3,max-content);gap:2px 8px; }
+            .rc-condition-editor .rc-assist-learn { grid-column:1 / -1; }
+            .rc-condition-editor [data-role=assist-notice] { grid-column:1 / -1;color:#b0563a;font-size:11px; }
+            .rc-condition-editor [data-role=assist-notice]:empty { display:none; }
             .rc-condition-editor .rc-condition[data-kind=direction] { flex-direction:column;align-items:flex-start;gap:2px; }
             #right-list .ecg-trend.${CONFIG.hitClass}.${CONFIG.reclassifiedClass}:not(:has(.idBackground.selectedBackground)) .idBackground,
             #right-list .ecg-trend.${CONFIG.hitClass}:not(:has(.idBackground.selectedBackground)) .idBackground.move-out-color {
@@ -248,6 +258,19 @@
     }
 
     const conditionEditors = new Set();
+    // 助手的分組代號與顯示文字。
+    const ASSIST_GROUPS = { V: 'V', S: 'S', N: 'N', A: '雜訊', U: '?' };
+    // 沒有助手時條件仍可選，但不會命中任何縮圖；回傳要顯示的提示，可用時為空字串。
+    const assistNotice = () => window.rcMpAssist?.learnNow ? ''
+        : window.rcMpAssist || document.getElementById('rooticare-mp-assist') ? '請將 MP 判讀助手更新至 0.11.0 以上' : '未偵測到 MP 判讀助手';
+    function refreshAssistNotice() {
+        const text = assistNotice();
+        for (const notice of document.querySelectorAll(`#${CONFIG.controlId} [data-role="assist-notice"]`)) {
+            if (notice.textContent !== text) notice.textContent = text;
+        }
+    }
+    const assistValue = settings => settings.conditions.find(condition => condition.kind === 'assist')?.value || '';
+    const hasAssist = settings => settings.conditions.some(condition => condition.kind === 'assist');
     const CONDITION_LABELS = { rate: '心搏變動率', bpm: '心搏速率', height: '心搏高度', width: '心搏寬度' };
     const boundsMessages = { thumbnail: '', player: '' };
     const boundsMessageTimers = { thumbnail: null, player: null };
@@ -269,9 +292,9 @@
     }
     const isShapeCondition = condition => ['height', 'width'].includes(condition.kind);
     // 只出現在縮圖清單的條件；不加入播放器，也不參與兩處同步。
-    const THUMBNAIL_ONLY_LABELS = { direction: '波形方向', beatColors: '其他跳顏色' };
+    const THUMBNAIL_ONLY_LABELS = { direction: '波形方向', assist: '助手判斷', beatColors: '其他跳顏色' };
     // 只屬於單一面板的條件：前一搏分類僅在播放器，波形方向與其他跳顏色僅在縮圖清單。
-    const isLocalCondition = condition => ['previous', 'relative', 'direction', 'beatColors'].includes(condition.kind);
+    const isLocalCondition = condition => ['previous', 'relative', 'direction', 'assist', 'beatColors'].includes(condition.kind);
     // 顯示用的條件：不參與篩選，只改變縮圖外觀。
     const isDisplayCondition = condition => condition.kind === 'beatColors';
     // 比前一跳：與前一跳比較振幅（高／矮）、寬度（寬／窄）與 R-R 間距（快／慢）；可加多列，兩處各自設定。
@@ -419,6 +442,19 @@
                 row.innerHTML = '<input type="hidden" data-role="condition-operator"><input type="hidden" data-role="condition-value">'
                     + '<span class="rc-beat-legend"><span data-beat="V"></span> 紅　<span data-beat="S"></span> 藍　<span data-beat="N"></span> 黑</span>';
                 row.title = '縮圖中其他心搏的波形依分類上色（點不變）（V 紅、S 藍、N 黑）；只改變顯示，不影響篩選。';
+            } else if (condition.kind === 'assist') {
+                // 可複選，符合任一項即命中；全部未勾選時此條件不生效。
+                row.innerHTML = '<input type="hidden" data-role="condition-operator"><input type="hidden" data-role="condition-value">'
+                    + Object.entries(ASSIST_GROUPS).map(([value, label]) => `<label class="rc-bound-label"><input type="checkbox" data-role="assist-option" value="${value}" aria-label="助手判為 ${label}"${String(condition.value).includes(value) ? ' checked' : ''}>${label}</label>`).join('')
+                    + `<select data-role="assist-learn" class="rc-assist-learn" aria-label="批次修改後的學習方式" title="只學改成與助手判斷不同的縮圖（例如判 S 改為 V）。\n改完後學習：途中判斷不變，結束或暫停後才學。\n邊改邊學：每改完一頁就學，後面的頁可能多抓到原本判成其他的縮圖；「改為」的標籤必須也勾選。">${[['', '不學習'], ['L', '改完後學習'], ['M', '邊改邊學']].map(([value, label]) => `<option value="${value}"${String(condition.value).slice(-1) === value ? ' selected' : ''}>${label}</option>`).join('')}</select>`
+                    + `<span data-role="assist-notice">${assistNotice()}</span>`;
+                row.title = '「MP 判讀助手」判為勾選的任一種即命中；改成什麼由右側「改為」決定。\n需安裝 MP 判讀助手 0.11.0 以上。';
+                row.addEventListener('change', event => {
+                    if (!event.target.closest?.('[data-role="assist-option"], [data-role="assist-learn"]')) return;
+                    const groups = [...row.querySelectorAll('[data-role="assist-option"]:checked')].map(option => option.value).join('');
+                    // 結尾的 L 表示改完後學習、M 表示邊改邊學。
+                    row.querySelector('[data-role="condition-value"]').value = groups && groups + row.querySelector('[data-role="assist-learn"]').value;
+                });
             } else if (condition.kind === 'direction') {
                 // 向上／向下互斥，兩者皆未勾選時此條件不生效；值存在隱藏欄位供讀取。
                 row.innerHTML = '<input type="hidden" data-role="condition-operator"><input type="hidden" data-role="condition-value">'
@@ -507,6 +543,7 @@
             else if (kind === 'relative') add({ kind, operator: MULTI_ROW_KINDS.relative.find(operator => !used(kind, operator)), value: 'previous-beat' });
             // 新增波形方向時預設勾選向上，可再改為向下或取消勾選。
             else if (kind === 'direction') add({ kind, operator: '=', value: 'up' });
+            else if (kind === 'assist') add({ kind, operator: '=', value: 'V' });
             else if (kind === 'beatColors') add({ kind, operator: '=', value: 'on' });
             else {
                 add({ kind, operator: '>=', value, enabled: true }, false);
@@ -543,7 +580,7 @@
             return {
                 kind: row.dataset.kind,
                 // 波形方向未勾選任何一側時視為停用；前一搏分類永遠啟用。
-                enabled: row.dataset.kind === 'direction' ? text !== '' : ['previous', 'relative', 'beatColors'].includes(row.dataset.kind)
+                enabled: ['direction', 'assist'].includes(row.dataset.kind) ? text !== '' : ['previous', 'relative', 'beatColors'].includes(row.dataset.kind)
                     || row.querySelector('[data-role="condition-enabled"]')?.checked !== false,
                 operator: row.querySelector('[data-role="condition-operator"]').value,
                 value: local ? text : text.trim() === '' ? NaN : Number(text),
@@ -558,6 +595,7 @@
         return settings?.conditions?.length > 0 && settings.conditions.every(condition =>
             condition.kind === 'previous' ? ['V', 'S', 'N'].includes(condition.value) && ['=', '!='].includes(condition.operator)
                 : condition.kind === 'relative' ? condition.operator in RELATIVE_LABELS && condition.value === 'previous-beat'
+                : condition.kind === 'assist' ? condition.operator === '=' && /^[VSNAU]+[LM]?$/.test(condition.value)
                 : condition.kind === 'direction' ? condition.operator === '=' && ['up', 'down'].includes(condition.value)
                 : ['rate', 'bpm', 'height', 'width'].includes(condition.kind) && ['>=', '<='].includes(condition.operator)
                     && Number.isFinite(condition.value) && (condition.kind !== 'bpm' || condition.value > 0)
@@ -1355,6 +1393,7 @@
 
     // 清除目前任務及計時器，並遞增 epoch，使已排程的舊回呼即使執行也不再操作頁面。
     function pauseThumbnails(message = '已暫停') {
+        if (thumbnailRun?.assist) window.rcMpAssist?.release(assistValue(thumbnailRun.settings).endsWith('L'));
         thumbnailRun = null;
         thumbnailEpoch++;
         clearTimeout(thumbnailTimer);
@@ -1820,7 +1859,7 @@
     function thumbnailHits(settings) {
         if (!validConditions(settings)) return new Set();
         const shapes = new Map();
-        if (settings.conditions.some(condition => isShapeCondition(condition) || condition.kind in THUMBNAIL_ONLY_LABELS)) {
+        if (settings.conditions.some(condition => isShapeCondition(condition) || condition.kind === 'direction')) {
             for (const thumb of document.querySelectorAll('#right-list .ecg-trend')) {
                 shapes.set(thumb, readColoredWaveShape(thumb));
             }
@@ -1828,6 +1867,8 @@
         const sets = settings.conditions.map(condition => condition.kind === 'rate'
             ? findRateHits(condition.operator, condition.value / 100)
             : condition.kind === 'bpm' ? findHeartRateHits(condition.value, condition.operator)
+            : condition.kind === 'assist' ? new Set((window.rcMpAssist?.judgePage() || [])
+                .filter(item => condition.value.includes(item.group)).map(item => item.thumb))
             : condition.kind === 'previous' ? new Set([...document.querySelectorAll('#right-list .ecg-trend')]
                 .filter(thumb => conditionMatches({ previousClassification: readPreviousClassification(thumb) }, condition)))
             : condition.kind === 'relative' ? new Set([...document.querySelectorAll('#right-list .ecg-trend')]
@@ -1905,6 +1946,10 @@
             if (Number(model.pagination.currentPage) !== run.expectedPage) {
                 pauseThumbnails('頁碼被改變，已暫停'); return;
             }
+            if (run.learning) {
+                if (Date.now() - run.waitSince > 15000) { pauseThumbnails('助手學習逾時，已暫停'); return; }
+                scheduleThumbnailStep(epoch); return;
+            }
             const page = readThumbnailPage(scope);
             if (!page) {
                 if (Date.now() - run.waitSince > 15000) { pauseThumbnails('資料未同步，未修改本頁'); return; }
@@ -1915,6 +1960,10 @@
                 run.stableSignature = page.signature; scheduleThumbnailStep(epoch); return;
             }
             if (!run.applied) {
+                if (run.assist && !window.rcMpAssist?.judgePage()) {
+                    if (Date.now() - run.waitSince > 15000) { pauseThumbnails('助手尚未完成判讀，未修改本頁'); return; }
+                    thumbnailStatus('等待助手判讀…'); scheduleThumbnailStep(epoch); return;
+                }
                 const hits = thumbnailHits(run.settings);
                 const selectionOnly = run.settings.label === 'select';
                 const targets = page.entries.filter(entry => hits.has(entry.thumb)
@@ -1928,6 +1977,11 @@
                     if (targets.some(entry => (entry.segment.modifiedLabel || entry.segment.label) !== run.settings.label)
                         || model.state.selectedSegments.length) throw new Error('網站未確認分類，請檢查目前頁');
                     thumbnailChanged += targets.length;
+                }
+                if (run.live && targets.length) {
+                    run.learning = true;
+                    window.rcMpAssist.learnNow().catch(error => console.warn('[RootiCare 縮圖批次修改]', error))
+                        .finally(() => { run.learning = false; });
                 }
                 thumbnailPages++;
                 run.applied = true;
@@ -1976,9 +2030,17 @@
             || model.state.multipleTypesSelected || model.state.classificationMode || model.compareMode?.selectMode
             || document.querySelector('.ngdialog')) { thumbnailStatus('請選取單一 type 並關閉其他模式／視窗'); return; }
         if (settings.label === 'N' && model.content?.disableN) { thumbnailStatus('網站目前禁止改為 N'); return; }
+        const assist = hasAssist(settings);
+        if (assist && assistNotice()) { refreshAssistNotice(); thumbnailStatus(`${assistNotice()}，未執行`); return; }
+        const live = assistValue(settings).endsWith('M') && settings.label !== 'select';
+        // 學了之後，原本會抓到的可能改判為目標標籤；目標也在勾選範圍內才不會漏掉。
+        if (live && !assistValue(settings).includes(settings.label)) {
+            thumbnailStatus(`邊改邊學時，「助手判斷」也要勾選 ${ASSIST_GROUPS[settings.label]}`); return;
+        }
+        if (assist && !window.rcMpAssist.hold()) { thumbnailStatus('助手忙碌中（排序、跨頁選取或載入），請稍候再試'); return; }
         pausePlayer('縮圖批次修改中');
         thumbnailEpoch++;
-        thumbnailRun = { model, settings, singlePage, category: model.state.label, type: model.state.type,
+        thumbnailRun = { model, settings, singlePage, assist, live, category: model.state.label, type: model.state.type,
             expectedPage: Number(model.pagination.currentPage), waitSince: Date.now(), stableSignature: '', applied: false };
         document.querySelector(`#${CONFIG.controlId} [data-role="batch-play"]`).textContent = 'Ⅱ 暫停';
         thumbnailStep(thumbnailEpoch);
@@ -2044,6 +2106,7 @@
     function update() {
         ensureControl(); ensurePlayerControl();
         refreshThumbnailStatus();
+        refreshAssistNotice();
         const settings = readThumbnailSettings();
         const valid = validConditions(settings);
         // 左側 type 只依波形方向上色，不套用其他數值條件；條件設定無效時一併清除。
@@ -2245,6 +2308,11 @@
         }, true);
         document.addEventListener('visibilitychange', () => {
             if (document.hidden && thumbnailRun) pauseThumbnails('頁面隱藏，已暫停');
+        });
+        // 助手判讀完成或學到新內容後，標記跟著更新。
+        document.addEventListener('rc-mp-assist-update', () => {
+            const settings = readThumbnailSettings();
+            if (settings.conditions.length && hasAssist(settings)) scheduleUpdate();
         });
         window.addEventListener('resize', scheduleUpdate);
         window.visualViewport?.addEventListener('resize', scheduleUpdate);
